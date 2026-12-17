@@ -92,9 +92,9 @@ export const CORE_POOL: CoreDefinition[] = [
     name: 'Lõi Xung Nhịp Tri Thức',
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
-    shortTag: '+12g & Hồi chiêu bắn tức thì',
-    description: 'Mỗi câu tiếng Anh đúng thưởng thêm +12 Vàng và lập tức nạp đạn đầy cho mọi trụ bắn ngay!',
-    effects: { quizGoldFlat: 12, quizResetsCooldown: true },
+    shortTag: '+8g & Hồi chiêu bắn tức thì',
+    description: 'Mỗi câu tiếng Anh đúng thưởng thêm +8 Vàng và lập tức nạp đạn đầy cho mọi trụ bắn ngay!',
+    effects: { quizGoldFlat: 8, quizResetsCooldown: true },
   },
   {
     id: 'core_master_forger',
@@ -158,8 +158,8 @@ export const CORE_POOL: CoreDefinition[] = [
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
     shortTag: 'Nổ rộng +25% & thiêu đốt',
-    description: 'Pháo Nổ & Phun Lửa tăng +25% vùng nổ và đốt thêm 22 sát thương lửa/giây trong 3.5 giây.',
-    effects: { cannonSplashMult: 0.25, burnBonusDps: 22 },
+    description: 'Pháo Nổ & Phun Lửa tăng +25% vùng nổ và đốt thêm 14 sát thương lửa/giây trong 3.5 giây.',
+    effects: { cannonSplashMult: 0.25, burnBonusDps: 14 },
   },
   {
     id: 'core_bastion_leech',
@@ -175,9 +175,9 @@ export const CORE_POOL: CoreDefinition[] = [
     name: 'Lõi Chuỗi Tri Thức Quá Tải',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: 'Chuỗi 4+: +32% Tốc bắn & +14g',
-    description: 'Khi đang giữ chuỗi trả lời đúng từ 4 trở lên: toàn trụ +32% tốc bắn và +14 Vàng mỗi câu!',
-    effects: { streakBoostFireRate: 0.32, streakBoostQuizGold: 14 },
+    shortTag: 'Chuỗi 4+: +32% Tốc bắn & +10g',
+    description: 'Khi đang giữ chuỗi trả lời đúng từ 4 trở lên: toàn trụ +32% tốc bắn và +10 Vàng mỗi câu!',
+    effects: { streakBoostFireRate: 0.32, streakBoostQuizGold: 10 },
   },
 
   // --- LÕI KIM CƯƠNG (PRISMATIC) — Đột phá chiến thuật cực mạnh ---
@@ -300,24 +300,41 @@ export function getDiscountedCost(baseCost: number, discount: number): number {
 }
 
 function weightedPickOne(candidates: CoreDefinition[], draftIndex: number): CoreDefinition {
-  // draftIndex: 1 (first core), 2 (second core), 3 (third core)
-  const weights = candidates.map((c) => {
-    if (draftIndex <= 1) {
-      return c.tier === 'silver' ? 5 : c.tier === 'gold' ? 3.5 : 1.2;
-    }
-    if (draftIndex === 2) {
-      return c.tier === 'silver' ? 1.8 : c.tier === 'gold' ? 5 : 3;
-    }
-    return c.tier === 'silver' ? 1 : c.tier === 'gold' ? 4 : 5;
-  });
+  // Tier-first drop rates so high-tier Gold & Prismatic Cores feel genuinely rare and exciting:
+  // Draft 1: 76% Silver, 21% Gold,  3% Prismatic
+  // Draft 2: 58% Silver, 34% Gold,  8% Prismatic
+  // Draft 3: 42% Silver, 42% Gold, 16% Prismatic
+  const tierChances: Record<CoreTier, number> =
+    draftIndex <= 1
+      ? { silver: 0.76, gold: 0.21, prismatic: 0.03 }
+      : draftIndex === 2
+        ? { silver: 0.58, gold: 0.34, prismatic: 0.08 }
+        : { silver: 0.42, gold: 0.42, prismatic: 0.16 };
 
-  const total = weights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * total;
-  for (let i = 0; i < candidates.length; i += 1) {
-    r -= weights[i];
-    if (r <= 0) return candidates[i];
+  const byTier: Record<CoreTier, CoreDefinition[]> = {
+    silver: candidates.filter((c) => c.tier === 'silver'),
+    gold: candidates.filter((c) => c.tier === 'gold'),
+    prismatic: candidates.filter((c) => c.tier === 'prismatic'),
+  };
+
+  const availableTiers = (['silver', 'gold', 'prismatic'] as CoreTier[]).filter(
+    (t) => byTier[t].length > 0
+  );
+  if (availableTiers.length === 0) return candidates[0];
+
+  const totalChance = availableTiers.reduce((sum, t) => sum + tierChances[t], 0);
+  let r = Math.random() * totalChance;
+  let chosenTier: CoreTier = availableTiers[0];
+  for (const tier of availableTiers) {
+    r -= tierChances[tier];
+    if (r <= 0) {
+      chosenTier = tier;
+      break;
+    }
   }
-  return candidates[0];
+
+  const bucket = byTier[chosenTier];
+  return bucket[Math.floor(Math.random() * bucket.length)];
 }
 
 export function rollCoreChoices(ownedCoreIds: string[], draftIndex: number): CoreDefinition[] {

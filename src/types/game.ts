@@ -81,6 +81,12 @@ export type EnemyType =
   | 'spam_bot'
   | 'bias_golem'
   | 'cyber_drone'
+  | 'firewall_knight'
+  | 'virus_splitter'
+  | 'virus_mini'
+  | 'medic_drone'
+  | 'glitch_phantom'
+  | 'overclock_carrier'
   | 'media_boss'
   | 'ai_overlord';
 

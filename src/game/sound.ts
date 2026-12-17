@@ -119,6 +119,18 @@ class SoundManager {
     this.playTone(523, 0.14, 'square', 0.08, 0.1);
   }
 
+  public playCorePick(): void {
+    const notes = [523, 659, 784, 1046, 1318];
+    notes.forEach((n, idx) => {
+      this.playTone(n, idx === 4 ? 0.24 : 0.075, 'square', 0.085, idx * 0.055);
+    });
+  }
+
+  public playBossAlert(): void {
+    this.playTone(180, 0.14, 'sawtooth', 0.09, 0, 120);
+    this.playTone(150, 0.22, 'sawtooth', 0.1, 0.14, 90);
+  }
+
   public playVictory(): void {
     const notes = [523, 659, 784, 1046];
     notes.forEach((n, idx) => {

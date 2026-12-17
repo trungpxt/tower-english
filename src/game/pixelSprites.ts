@@ -509,6 +509,10 @@ export interface EnemyVisualStatus {
   poisoned?: boolean;
   burning?: boolean;
   shredded?: boolean;
+  shield?: number;
+  maxShield?: number;
+  hasted?: boolean;
+  phasing?: boolean;
 }
 
 export function drawEnemySprite(
@@ -527,9 +531,13 @@ export function drawEnemySprite(
   const bob = isFrozen ? 0 : Math.round(Math.sin(animTime * 9) * 2);
   const flash = hitFlash > 0;
   const isBoss = type === 'media_boss' || type === 'ai_overlord';
-  const s = isBoss ? 1.45 : 1;
+  const isHeavy = isBoss || type === 'overclock_carrier';
+  const s = isBoss ? 1.45 : type === 'overclock_carrier' ? 1.2 : type === 'virus_mini' ? 0.72 : 1;
 
   ctx.save();
+  if (status?.phasing) {
+    ctx.globalAlpha = 0.55;
+  }
   ctx.translate(Math.round(x), Math.round(y + bob));
 
   // Shadow
@@ -572,6 +580,86 @@ export function drawEnemySprite(
     px(ctx, -10, -10, 20, 20, '#0284C7');
     px(ctx, -7, -7, 14, 14, body);
     px(ctx, -3, -3, 6, 6, '#EF4444');
+  } else if (type === 'firewall_knight') {
+    // Armored navy-steel knight carrying a glowing cyan energy tower shield
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#3B82F6';
+    px(ctx, -14, -14, 28, 26, '#0F172A');
+    px(ctx, -11, -11, 22, 20, '#1D4ED8');
+    px(ctx, -9, -9, 18, 16, body);
+    // Helmet crest + visor
+    px(ctx, -3, -18, 6, 5, '#38BDF8');
+    px(ctx, -7, -6, 14, 4, '#0F172A');
+    px(ctx, -5, -5, 10, 2, '#67E8F9');
+    // Front tower shield plate
+    px(ctx, -15, -6, 7, 16, '#0891B2');
+    px(ctx, -14, -4, 5, 12, '#A5F3FC');
+  } else if (type === 'virus_splitter') {
+    // Toxic neon-lime bio-cell with twin pulsing nuclei
+    const pulse = Math.round(Math.sin(animTime * 14) * 1.5);
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#84CC16';
+    px(ctx, -14 - pulse, -10, 28 + pulse * 2, 20, '#365314');
+    px(ctx, -12, -12, 24, 24, '#4D7C0F');
+    px(ctx, -10, -9, 20, 18, body);
+    // Spikes
+    px(ctx, -2, -16, 4, 4, '#BEF264');
+    px(ctx, -2, 12, 4, 4, '#BEF264');
+    px(ctx, -16, -2, 4, 4, '#BEF264');
+    px(ctx, 12, -2, 4, 4, '#BEF264');
+    // Twin splitting cores inside
+    px(ctx, -7, -3, 5, 6, '#14532D');
+    px(ctx, 2, -3, 5, 6, '#14532D');
+    px(ctx, -6, -2, 3, 3, '#FEF08A');
+    px(ctx, 3, -2, 3, 3, '#FEF08A');
+  } else if (type === 'virus_mini') {
+    // Small fast lime viral spore
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#A3E635';
+    px(ctx, -8, -8, 16, 16, '#365314');
+    px(ctx, -6, -6, 12, 12, body);
+    px(ctx, -3, -2, 2, 3, '#0F172A');
+    px(ctx, 1, -2, 2, 3, '#0F172A');
+  } else if (type === 'medic_drone') {
+    // White & emerald hovering repair drone with glowing medical cross
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#F8FAFC';
+    px(ctx, -14, -6, 28, 12, '#065F46');
+    px(ctx, -11, -11, 22, 22, '#059669');
+    px(ctx, -9, -9, 18, 18, body);
+    // Emerald repair cross
+    px(ctx, -2, -6, 4, 12, '#10B981');
+    px(ctx, -6, -2, 12, 4, '#10B981');
+    // Top antenna beacon
+    px(ctx, -2, -16, 4, 5, '#34D399');
+  } else if (type === 'glitch_phantom') {
+    // Neon-magenta digital ghost with jittering pixel glitch bars
+    const jitter = isFrozen ? 0 : Math.round(Math.sin(animTime * 28) * 2);
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#E879F9';
+    px(ctx, -12 + jitter, -13, 24, 22, '#4A044E');
+    px(ctx, -10, -11, 20, 18, '#A21CAF');
+    px(ctx, -8 - jitter * 0.5, -9, 16, 14, body);
+    // Wispy ghost tail
+    px(ctx, -9, 7, 5, 5, '#C026D3');
+    px(ctx, -2, 7, 4, 6, '#F0ABFC');
+    px(ctx, 4, 7, 5, 5, '#C026D3');
+    // Piercing cyan eyes
+    px(ctx, -6, -5, 4, 4, '#0F172A');
+    px(ctx, 2, -5, 4, 4, '#0F172A');
+    px(ctx, -5, -4, 2, 2, '#22D3EE');
+    px(ctx, 3, -4, 2, 2, '#22D3EE');
+  } else if (type === 'overclock_carrier') {
+    // Heavy crimson-gold armored cyber juggernaut with glowing turbine core
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#B91C1C';
+    // Treads
+    px(ctx, -18, -12, 6, 26, '#1E293B');
+    px(ctx, 12, -12, 6, 26, '#1E293B');
+    // Armored hull
+    px(ctx, -15, -16, 30, 30, '#450A0A');
+    px(ctx, -12, -13, 24, 24, body);
+    // Gold armor trim
+    px(ctx, -12, -13, 24, 4, '#F5B700');
+    px(ctx, -12, 7, 24, 4, '#F5B700');
+    // Pulsing overclock core
+    const glow = Math.sin(animTime * 15) > 0 ? '#FEF08A' : '#FB923C';
+    px(ctx, -6, -6, 12, 10, '#0F172A');
+    px(ctx, -4, -4, 8, 6, glow);
   } else if (type === 'media_boss') {
     const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#DC2626';
     px(ctx, -20, -22, 40, 38, '#450A0A');
@@ -597,6 +685,24 @@ export function drawEnemySprite(
     px(ctx, 16, -30, 6, 10, '#F5B700');
   }
 
+  // Active Energy Shield Barrier around enemy
+  if (status?.shield && status.shield > 0) {
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+    ctx.lineWidth = isBoss ? 2.5 : 2;
+    ctx.beginPath();
+    ctx.arc(0, -1, 16 * s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.fill();
+  }
+
+  // Haste Aura golden speed chevrons
+  if (status?.hasted) {
+    const hOff = Math.round(Math.sin(animTime * 18) * 2);
+    px(ctx, -14 * s, -4 + hOff, 3, 6, '#F5B700');
+    px(ctx, 11 * s, -4 - hOff, 3, 6, '#F5B700');
+  }
+
   // Visual Combat Status Overlays
   if (isFrozen) {
     // Translucent pixel ice block encasing the enemy
@@ -615,7 +721,7 @@ export function drawEnemySprite(
   }
 
   if (status?.poisoned) {
-    const pOff = Math.round(((animTime * 14) % 8));
+    const pOff = Math.round((animTime * 14) % 8);
     px(ctx, -11 * s, -2 - pOff, 4, 4, '#4ADE80');
     px(ctx, 8 * s, 2 - ((pOff + 4) % 8), 4, 4, '#86EFAC');
   }
@@ -623,8 +729,8 @@ export function drawEnemySprite(
   ctx.restore();
 
   // Crisp HP bar above enemy
-  const barW = isBoss ? 44 : 28;
-  const barY = y - (isBoss ? 36 : 22);
+  const barW = isBoss ? 46 : isHeavy ? 36 : type === 'virus_mini' ? 20 : 28;
+  const barY = y - (isBoss ? 36 : isHeavy ? 28 : type === 'virus_mini' ? 16 : 22);
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
   px(ctx, x - barW / 2 - 1, barY - 1, barW + 2, 6, '#090F17');
   px(
@@ -635,6 +741,13 @@ export function drawEnemySprite(
     4,
     isBoss ? '#F5B700' : ratio > 0.45 ? '#22C55E' : '#EF4444'
   );
+
+  // Cyan Energy Shield bar stacked cleanly right above HP bar when shield is active
+  if (status?.shield && status.shield > 0 && status.maxShield && status.maxShield > 0) {
+    const sRatio = Math.max(0, Math.min(1, status.shield / status.maxShield));
+    px(ctx, x - barW / 2 - 1, barY - 6, barW + 2, 4, '#090F17');
+    px(ctx, x - barW / 2, barY - 5, Math.round(barW * sRatio), 2, '#38BDF8');
+  }
 
   // Small violet armor-shred marker right next to HP bar
   if (status?.shredded) {
