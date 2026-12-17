@@ -26,7 +26,7 @@ interface AuthenticatedRequest extends Request {
   userId?: string;
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PLAYERS_FILE = path.resolve(DATA_DIR, 'players.json');
 const VOCAB_FILE = path.resolve(DATA_DIR, 'vocabulary.json');
