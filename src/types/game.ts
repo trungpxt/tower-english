@@ -53,7 +53,7 @@ export interface LeaderboardEntry {
   bestStreak: number;
 }
 
-export type TowerType = 'arrow' | 'frost' | 'cannon' | 'laser';
+export type TowerType = 'arrow' | 'frost' | 'cannon' | 'laser' | 'tesla' | 'flame';
 
 export interface TowerDefinition {
   type: TowerType;
@@ -68,6 +68,9 @@ export interface TowerDefinition {
   splashRadius?: number;
   slowFactor?: number;
   slowDuration?: number;
+  chainTargets?: [number, number, number];
+  burnDps?: [number, number, number];
+  burnDuration?: number;
   color: string;
   accentColor: string;
 }

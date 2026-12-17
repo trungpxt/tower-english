@@ -457,6 +457,35 @@ export function drawTowerSprite(
     px(ctx, 2, -6, 16, 12, '#1E293B');
     px(ctx, 14, -7, 4, 14, '#F97316');
     px(ctx, -4, -4, 8, 8, '#FDBA74');
+  } else if (type === 'tesla') {
+    // Tesla Electric Coil Turret (copper rings + glowing cyan-white orb)
+    px(ctx, -10, -10, 20, 20, '#0E7490');
+    px(ctx, -8, -8, 16, 16, '#164E63');
+    // Copper coil fins
+    px(ctx, -6, -11, 12, 3, '#D97706');
+    px(ctx, -6, 8, 12, 3, '#D97706');
+    // Arc prongs pointing forward
+    px(ctx, 5, -7, 11, 3, '#38BDF8');
+    px(ctx, 5, 4, 11, 3, '#38BDF8');
+    px(ctx, 13, -5, 4, 10, '#E0F2FE');
+    // Central high-voltage orb
+    px(ctx, -5, -5, 10, 10, '#06B6D4');
+    px(ctx, -3, -3, 6, 6, '#F0FDFA');
+    if (level >= 3) {
+      px(ctx, 16, -2, 4, 4, '#F5B700');
+    }
+  } else if (type === 'flame') {
+    // Industrial Flamethrower Turret (pressurized crimson tank + brass cone nozzle)
+    px(ctx, -11, -10, 16, 20, '#7F1D1D');
+    px(ctx, -9, -8, 12, 16, '#DC2626');
+    px(ctx, -6, -5, 6, 10, '#F59E0B');
+    // Brass heavy nozzle
+    px(ctx, 3, -5, 11, 10, '#92400E');
+    px(ctx, 5, -3, 9, 6, '#D97706');
+    px(ctx, 13, -6, 4, 12, '#451A03');
+    // Pilot flame spark at nozzle tip
+    px(ctx, 16, -3, 4, 6, '#F97316');
+    px(ctx, 18, -1, 3, 2, '#FEF08A');
   } else {
     // AI Plasma Laser Spire
     px(ctx, -10, -10, 20, 20, '#581C87');
@@ -475,6 +504,13 @@ export function drawTowerSprite(
   }
 }
 
+export interface EnemyVisualStatus {
+  frozen?: boolean;
+  poisoned?: boolean;
+  burning?: boolean;
+  shredded?: boolean;
+}
+
 export function drawEnemySprite(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -484,9 +520,11 @@ export function drawEnemySprite(
   maxHp: number,
   animTime: number,
   isSlowed: boolean,
-  hitFlash: number
+  hitFlash: number,
+  status?: EnemyVisualStatus
 ): void {
-  const bob = Math.round(Math.sin(animTime * 9) * 2);
+  const isFrozen = Boolean(status?.frozen);
+  const bob = isFrozen ? 0 : Math.round(Math.sin(animTime * 9) * 2);
   const flash = hitFlash > 0;
   const isBoss = type === 'media_boss' || type === 'ai_overlord';
   const s = isBoss ? 1.45 : 1;
@@ -498,23 +536,23 @@ export function drawEnemySprite(
   px(ctx, -11 * s, 10 * s - bob, 22 * s, 5 * s, 'rgba(0,0,0,0.38)');
 
   if (type === 'rumor_slime') {
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#22C55E';
-    const dark = flash ? '#E2E8F0' : isSlowed ? '#0284C7' : '#15803D';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#22C55E';
+    const dark = flash ? '#E2E8F0' : isSlowed || isFrozen ? '#0284C7' : '#15803D';
     px(ctx, -12, -6, 24, 16, dark);
     px(ctx, -10, -10, 20, 16, body);
     px(ctx, -6, -4, 4, 4, '#0F172A');
     px(ctx, 3, -4, 4, 4, '#0F172A');
     px(ctx, -8, -8, 4, 2, '#BBF7D0');
   } else if (type === 'tabloid_bat') {
-    const wingY = Math.sin(animTime * 20) > 0 ? -6 : 2;
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#EF4444';
+    const wingY = isFrozen ? -2 : Math.sin(animTime * 20) > 0 ? -6 : 2;
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#EF4444';
     px(ctx, -16, wingY, 8, 6, '#7F1D1D');
     px(ctx, 8, wingY, 8, 6, '#7F1D1D');
     px(ctx, -8, -7, 16, 14, body);
     px(ctx, -4, -3, 3, 3, '#FEF08A');
     px(ctx, 2, -3, 3, 3, '#FEF08A');
   } else if (type === 'spam_bot') {
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#94A3B8';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#94A3B8';
     px(ctx, -2, -16, 4, 6, '#F5B700');
     px(ctx, -11, -10, 22, 20, '#334155');
     px(ctx, -9, -8, 18, 16, body);
@@ -522,20 +560,20 @@ export function drawEnemySprite(
     px(ctx, -4, -3, 3, 3, '#EF4444');
     px(ctx, 1, -3, 3, 3, '#EF4444');
   } else if (type === 'bias_golem') {
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#D97706';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#D97706';
     px(ctx, -15, -14, 30, 26, '#451A03');
     px(ctx, -12, -11, 24, 20, body);
     px(ctx, -8, -6, 16, 6, '#78350F');
     px(ctx, -6, -5, 4, 4, '#FEF08A');
     px(ctx, 2, -5, 4, 4, '#FEF08A');
   } else if (type === 'cyber_drone') {
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#38BDF8';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#38BDF8';
     px(ctx, -14, -4, 28, 8, '#1E293B');
     px(ctx, -10, -10, 20, 20, '#0284C7');
     px(ctx, -7, -7, 14, 14, body);
     px(ctx, -3, -3, 6, 6, '#EF4444');
   } else if (type === 'media_boss') {
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#DC2626';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#DC2626';
     px(ctx, -20, -22, 40, 38, '#450A0A');
     px(ctx, -16, -18, 32, 30, body);
     // Crown
@@ -548,7 +586,7 @@ export function drawEnemySprite(
     px(ctx, -8, 4, 16, 4, '#0F172A');
   } else {
     // AI Overlord final boss
-    const body = flash ? '#FFFFFF' : isSlowed ? '#7DD3FC' : '#9333EA';
+    const body = flash ? '#FFFFFF' : isSlowed || isFrozen ? '#7DD3FC' : '#9333EA';
     px(ctx, -22, -24, 44, 42, '#1E1B4B');
     px(ctx, -18, -20, 36, 34, body);
     px(ctx, -14, -12, 28, 10, '#0F172A');
@@ -557,6 +595,29 @@ export function drawEnemySprite(
     // Horns
     px(ctx, -22, -30, 6, 10, '#F5B700');
     px(ctx, 16, -30, 6, 10, '#F5B700');
+  }
+
+  // Visual Combat Status Overlays
+  if (isFrozen) {
+    // Translucent pixel ice block encasing the enemy
+    px(ctx, -14 * s, -14 * s, 28 * s, 26 * s, 'rgba(125, 211, 252, 0.45)');
+    ctx.strokeStyle = '#E0F2FE';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(Math.round(-14 * s), Math.round(-14 * s), Math.round(28 * s), Math.round(26 * s));
+    px(ctx, -10 * s, -10 * s, 5, 3, '#FFFFFF');
+  }
+
+  if (status?.burning) {
+    const fOff = Math.round(Math.sin(animTime * 22) * 2);
+    px(ctx, -8 * s, -14 * s + fOff, 4, 6, '#F97316');
+    px(ctx, 4 * s, -16 * s - fOff, 4, 7, '#F97316');
+    px(ctx, -1, -17 * s + fOff, 4, 5, '#FEF08A');
+  }
+
+  if (status?.poisoned) {
+    const pOff = Math.round(((animTime * 14) % 8));
+    px(ctx, -11 * s, -2 - pOff, 4, 4, '#4ADE80');
+    px(ctx, 8 * s, 2 - ((pOff + 4) % 8), 4, 4, '#86EFAC');
   }
 
   ctx.restore();
@@ -574,4 +635,10 @@ export function drawEnemySprite(
     4,
     isBoss ? '#F5B700' : ratio > 0.45 ? '#22C55E' : '#EF4444'
   );
+
+  // Small violet armor-shred marker right next to HP bar
+  if (status?.shredded) {
+    px(ctx, x + barW / 2 + 3, barY - 1, 5, 6, '#C084FC');
+    px(ctx, x + barW / 2 + 4, barY + 1, 3, 2, '#FAF5FF');
+  }
 }

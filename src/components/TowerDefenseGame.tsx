@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Coins,
+  Cpu,
   FastForward,
   Heart,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Shield,
   Star,
@@ -16,6 +18,14 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
+import {
+  computeCoreModifiers,
+  getCoreDraftWaves,
+  getDiscountedCost,
+  rollCoreChoices,
+  rollSingleCore,
+  type CoreDefinition,
+} from '../data/cores.ts';
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
@@ -71,6 +81,15 @@ interface EnemyInstance {
   speed: number;
   slowTimer: number;
   slowFactor: number;
+  freezeTimer: number;
+  poisonTimer: number;
+  poisonDps: number;
+  burnTimer: number;
+  burnDps: number;
+  shredTimer: number;
+  shredBonus: number;
+  isBoss: boolean;
+  isArmored: boolean;
   hitFlash: number;
   rewardGold: number;
   score: number;
@@ -91,6 +110,8 @@ interface ProjectileInstance {
   splashRadius?: number;
   slowFactor?: number;
   slowDuration?: number;
+  burnDps?: number;
+  burnDuration?: number;
   color: string;
 }
 
@@ -100,6 +121,16 @@ interface BeamEffect {
   x2: number;
   y2: number;
   color: string;
+  jagged?: boolean;
+  life: number;
+  maxLife: number;
+}
+
+interface FlameConeEffect {
+  x: number;
+  y: number;
+  angle: number;
+  range: number;
   life: number;
   maxLife: number;
 }
@@ -139,11 +170,13 @@ interface EngineState {
   waveIndex: number; // 0-based active wave, -1 before wave 1 starts
   waveActive: boolean;
   prepTimer: number;
+  killsSinceHeal: number;
   spawnQueue: SpawnQueueItem[];
   towers: TowerInstance[];
   enemies: EnemyInstance[];
   projectiles: ProjectileInstance[];
   beams: BeamEffect[];
+  flameCones: FlameConeEffect[];
   particles: Particle[];
   floatingTexts: FloatingText[];
   status: 'PLAYING' | 'VICTORY' | 'DEFEAT';
@@ -171,7 +204,8 @@ interface TowerDefenseGameProps {
   onPlayerUpdated: (player: PlayerProfile) => void;
 }
 
-const TOWER_ORDER: TowerType[] = ['arrow', 'frost', 'cannon', 'laser'];
+const TOWER_ORDER: TowerType[] = ['arrow', 'frost', 'cannon', 'laser', 'tesla', 'flame'];
+const STREAK_GOLD = [28, 36, 44, 52, 62] as const;
 
 function buildInitialEngineState(stage: StageConfig): EngineState {
   return {
@@ -183,11 +217,13 @@ function buildInitialEngineState(stage: StageConfig): EngineState {
     waveIndex: -1,
     waveActive: false,
     prepTimer: 15.0,
+    killsSinceHeal: 0,
     spawnQueue: [],
     towers: [],
     enemies: [],
     projectiles: [],
     beams: [],
+    flameCones: [],
     particles: [],
     floatingTexts: [],
     status: 'PLAYING',
@@ -246,6 +282,18 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     meaningReveal: string;
   } | null>(null);
 
+  // Roguelike Core / Augment Selection State (Exactly 3 drafts per stage + per-slot reroll)
+  const [activeCores, setActiveCores] = useState<CoreDefinition[]>([]);
+  const [pendingCoreChoices, setPendingCoreChoices] = useState<CoreDefinition[] | null>(null);
+  const [currentDraftNumber, setCurrentDraftNumber] = useState<number>(1);
+  const [slotRerolls, setSlotRerolls] = useState<[boolean, boolean, boolean]>([true, true, true]);
+
+  const coreDraftWaves = useMemo(
+    () => getCoreDraftWaves(stage.waves.length),
+    [stage.waves.length]
+  );
+  const coreMods = useMemo(() => computeCoreModifiers(activeCores), [activeCores]);
+
   // Refs for RAF loop to read latest React UI controls without restarting RAF
   const speedRef = useRef<1 | 2>(gameSpeed);
   const pausedRef = useRef(isPaused);
@@ -255,6 +303,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
   const wordMasteryRef = useRef(player.wordMastery);
   const vocabularyRef = useRef(vocabulary);
   const quizDirectionRef = useRef<QuizDirection>(quizDirection);
+  const activeCoresRef = useRef<CoreDefinition[]>(activeCores);
+  const coreModsRef = useRef(coreMods);
+  const pendingCoreRef = useRef<CoreDefinition[] | null>(pendingCoreChoices);
+  const streakRef = useRef(streak);
 
   speedRef.current = gameSpeed;
   pausedRef.current = isPaused;
@@ -264,6 +316,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
   wordMasteryRef.current = player.wordMastery;
   vocabularyRef.current = vocabulary;
   quizDirectionRef.current = quizDirection;
+  activeCoresRef.current = activeCores;
+  coreModsRef.current = coreMods;
+  pendingCoreRef.current = pendingCoreChoices;
+  streakRef.current = streak;
 
   const stagePool = useMemo(
     () => filterVocabularyForStage(vocabulary, stage.topicFilter),
@@ -395,6 +451,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     setTotalGoldEarned(stage.startingGold);
     setAnsweredChoice(null);
     setAnswerFeedback(null);
+    setActiveCores([]);
+    setPendingCoreChoices(null);
+    setCurrentDraftNumber(1);
+    setSlotRerolls([true, true, true]);
     setIsPaused(false);
     setSaveError(null);
     setQuestion(
@@ -488,22 +548,37 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         }
       }
 
-      // Spawn queued enemies
+      // Spawn queued enemies (apply Chrono Spawn Aura if active)
+      const mods = coreModsRef.current;
       while (st.spawnQueue.length > 0 && st.spawnQueue[0].spawnAt <= st.time) {
         const nextSpawn = st.spawnQueue.shift()!;
         const spec = ENEMY_SPECS[nextSpawn.enemyType];
-        const scaledHp = Math.round(spec.baseHp * nextSpawn.hpMultiplier);
+        const baseScaledHp = Math.round(spec.baseHp * nextSpawn.hpMultiplier);
+        const finalHp = Math.max(10, Math.round(baseScaledHp * (1 - mods.chronoSpawnHpCut)));
+        const finalSpeed = spec.speed * (1 - mods.chronoSpawnSlow);
         st.enemies.push({
           id: `en_${Math.random().toString(36).slice(2, 9)}`,
           type: spec.type,
           x: pathPoints[0].x,
           y: pathPoints[0].y,
           pathIndex: 1,
-          hp: scaledHp,
-          maxHp: scaledHp,
-          speed: spec.speed,
+          hp: finalHp,
+          maxHp: finalHp,
+          speed: finalSpeed,
           slowTimer: 0,
           slowFactor: 1,
+          freezeTimer: 0,
+          poisonTimer: 0,
+          poisonDps: 0,
+          burnTimer: 0,
+          burnDps: 0,
+          shredTimer: 0,
+          shredBonus: 0,
+          isBoss: spec.type === 'media_boss' || spec.type === 'ai_overlord',
+          isArmored:
+            spec.type === 'media_boss' ||
+            spec.type === 'ai_overlord' ||
+            spec.type === 'bias_golem',
           hitFlash: 0,
           rewardGold: spec.rewardGold,
           score: spec.score,
@@ -512,13 +587,45 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         });
       }
 
-      // Move enemies along waypoints
+      // Move enemies along waypoints & tick DoT / Freeze / Armor Shred
       for (let i = st.enemies.length - 1; i >= 0; i -= 1) {
         const enemy = st.enemies[i];
+        if (!enemy) continue;
         if (enemy.hitFlash > 0) enemy.hitFlash -= dt;
         if (enemy.slowTimer > 0) {
           enemy.slowTimer -= dt;
           if (enemy.slowTimer <= 0) enemy.slowFactor = 1;
+        }
+        if (enemy.shredTimer > 0) {
+          enemy.shredTimer -= dt;
+          if (enemy.shredTimer <= 0) enemy.shredBonus = 0;
+        }
+        if (enemy.freezeTimer > 0) {
+          enemy.freezeTimer -= dt;
+        }
+
+        // Tick Poison & Burn DoTs
+        let dotDamage = 0;
+        if (enemy.poisonTimer > 0) {
+          enemy.poisonTimer -= dt;
+          dotDamage += enemy.poisonDps * dt;
+        }
+        if (enemy.burnTimer > 0) {
+          enemy.burnTimer -= dt;
+          dotDamage += enemy.burnDps * dt;
+        }
+        if (dotDamage > 0) {
+          const mult = enemy.shredTimer > 0 ? 1 + enemy.shredBonus : 1;
+          enemy.hp -= dotDamage * mult;
+          if (enemy.hp <= 0) {
+            handleEnemyDeath(st, enemy, true);
+            continue;
+          }
+        }
+
+        // Frozen solid enemies cannot move
+        if (enemy.freezeTimer > 0) {
+          continue;
         }
 
         const targetPt = pathPoints[enemy.pathIndex];
@@ -552,67 +659,179 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         }
       }
 
-      // Towers target & shoot
+      // Towers target & shoot (with live Core modifiers applied)
+      const streakActive = streakRef.current >= 4;
+      const effectiveRateMult = mods.fireRateMult + (streakActive ? mods.streakBoostFireRate : 0);
+
       for (const tower of st.towers) {
         if (tower.cooldown > 0) tower.cooldown -= dt;
         const def = TOWER_DEFINITIONS[tower.type];
         const lvIdx = tower.level - 1;
-        const range = def.range[lvIdx];
-        const dmg = def.damage[lvIdx];
-        const rate = def.fireRate[lvIdx];
+        const range = Math.round(def.range[lvIdx] * mods.rangeMult);
+        const dmg = def.damage[lvIdx] * mods.damageMult;
+        const rate = def.fireRate[lvIdx] * effectiveRateMult;
 
-        // Pick furthest-along-path enemy inside range
-        let bestEnemy: EnemyInstance | null = null;
-        let bestProgress = -1;
-
+        // Collect all enemies inside range sorted by furthest-along-path
+        const inRange: Array<{ enemy: EnemyInstance; progress: number }> = [];
         for (const en of st.enemies) {
           const d = Math.hypot(en.x - tower.x, en.y - tower.y);
           if (d <= range) {
-            const progress = en.pathIndex * 1000 - Math.hypot(
-              (pathPoints[en.pathIndex]?.x ?? en.x) - en.x,
-              (pathPoints[en.pathIndex]?.y ?? en.y) - en.y
-            );
-            if (progress > bestProgress) {
-              bestProgress = progress;
-              bestEnemy = en;
-            }
+            const progress =
+              en.pathIndex * 1000 -
+              Math.hypot(
+                (pathPoints[en.pathIndex]?.x ?? en.x) - en.x,
+                (pathPoints[en.pathIndex]?.y ?? en.y) - en.y
+              );
+            inRange.push({ enemy: en, progress });
           }
         }
 
-        if (bestEnemy) {
-          tower.angle = Math.atan2(bestEnemy.y - tower.y, bestEnemy.x - tower.x);
-          if (tower.cooldown <= 0) {
-            tower.cooldown = 1 / rate;
-            soundFx.playShoot(tower.type);
+        if (inRange.length === 0) continue;
+        inRange.sort((a, b) => b.progress - a.progress);
+        const bestEnemy = inRange[0].enemy;
 
-            if (tower.type === 'laser') {
-              // Instant beam hit
+        tower.angle = Math.atan2(bestEnemy.y - tower.y, bestEnemy.x - tower.x);
+        if (tower.cooldown <= 0) {
+          tower.cooldown = 1 / rate;
+          soundFx.playShoot(tower.type);
+
+          const isCrit = mods.globalCritChance > 0 && Math.random() < mods.globalCritChance;
+          const finalDmg = Math.round(isCrit ? dmg * mods.globalCritMult : dmg);
+
+          if (tower.type === 'laser') {
+            st.beams.push({
+              x1: tower.x + Math.cos(tower.angle) * 16,
+              y1: tower.y + Math.sin(tower.angle) * 16,
+              x2: bestEnemy.x,
+              y2: bestEnemy.y,
+              color: isCrit ? '#F5B700' : '#C084FC',
+              life: 0.15,
+              maxLife: 0.15,
+            });
+            if (isCrit) {
+              spawnFloatingText(bestEnemy.x, bestEnemy.y - 24, `CRIT ${finalDmg}!`, '#F5B700');
+            }
+            applyDamageToEnemy(st, bestEnemy, finalDmg, { sourceType: 'laser', allowChain: true });
+          } else if (tower.type === 'tesla') {
+            // Instant chaining lightning arc across 3–5 targets
+            const maxTargets = def.chainTargets?.[lvIdx] ?? 3;
+            const visited = new Set<string>([bestEnemy.id]);
+            let prevX = tower.x + Math.cos(tower.angle) * 14;
+            let prevY = tower.y + Math.sin(tower.angle) * 14;
+            let currTarget: EnemyInstance | null = bestEnemy;
+            let hopDmg = finalDmg;
+
+            for (let hop = 0; hop < maxTargets && currTarget; hop += 1) {
+              const targetNow = currTarget;
               st.beams.push({
-                x1: tower.x + Math.cos(tower.angle) * 16,
-                y1: tower.y + Math.sin(tower.angle) * 16,
-                x2: bestEnemy.x,
-                y2: bestEnemy.y,
-                color: '#C084FC',
-                life: 0.14,
-                maxLife: 0.14,
+                x1: prevX,
+                y1: prevY,
+                x2: targetNow.x,
+                y2: targetNow.y,
+                color: isCrit ? '#F5B700' : '#22D3EE',
+                jagged: true,
+                life: 0.16,
+                maxLife: 0.16,
               });
-              applyDamageToEnemy(st, bestEnemy, dmg, undefined, undefined);
-            } else {
+              spawnParticles(targetNow.x, targetNow.y, '#67E8F9', 5, 80);
+              const nextOriginX = targetNow.x;
+              const nextOriginY = targetNow.y;
+              applyDamageToEnemy(st, targetNow, Math.round(hopDmg), {
+                sourceType: 'tesla',
+                allowChain: hop === 0,
+              });
+
+              // Find closest unvisited enemy within 135px for next jump
+              let nextBest: EnemyInstance | null = null;
+              let nextDist = 135;
+              for (const cand of st.enemies) {
+                if (visited.has(cand.id)) continue;
+                const d = Math.hypot(cand.x - nextOriginX, cand.y - nextOriginY);
+                if (d < nextDist) {
+                  nextDist = d;
+                  nextBest = cand;
+                }
+              }
+              if (nextBest) visited.add(nextBest.id);
+              prevX = nextOriginX;
+              prevY = nextOriginY;
+              currTarget = nextBest;
+              hopDmg *= 0.85;
+            }
+          } else if (tower.type === 'flame') {
+            // Short-range fire cone blast + burning DoT
+            const coneRange = range * 1.05;
+            st.flameCones.push({
+              x: tower.x + Math.cos(tower.angle) * 15,
+              y: tower.y + Math.sin(tower.angle) * 15,
+              angle: tower.angle,
+              range: coneRange,
+              life: 0.22,
+              maxLife: 0.22,
+            });
+            const coneSpread = 0.56;
+            const totalBurnDps = (def.burnDps?.[lvIdx] ?? 10) + mods.burnBonusDps;
+            const burnDur = def.burnDuration ?? 3.0;
+            const targetsInCone = st.enemies.filter((cand) => {
+              const dist = Math.hypot(cand.x - tower.x, cand.y - tower.y);
+              if (dist > coneRange) return false;
+              const ang = Math.atan2(cand.y - tower.y, cand.x - tower.x);
+              let diff = ang - tower.angle;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              return Math.abs(diff) <= coneSpread;
+            });
+            for (const cand of targetsInCone) {
+              applyDamageToEnemy(st, cand, finalDmg, {
+                sourceType: 'flame',
+                burnDps: totalBurnDps,
+                burnDuration: burnDur,
+                allowChain: true,
+              });
+            }
+            spawnParticles(
+              tower.x + Math.cos(tower.angle) * 32,
+              tower.y + Math.sin(tower.angle) * 32,
+              '#F97316',
+              7,
+              110
+            );
+          } else {
+            // Projectile turrets: arrow, frost, cannon
+            const effSplash =
+              def.splashRadius !== undefined
+                ? Math.round(def.splashRadius * mods.cannonSplashMult)
+                : undefined;
+            const cannonBurnDps =
+              tower.type === 'cannon' && mods.burnBonusDps > 0 ? mods.burnBonusDps : undefined;
+
+            const fireProjectile = (targetEn: EnemyInstance, projDmg: number) => {
               st.projectiles.push({
                 id: `pr_${Math.random().toString(36).slice(2, 9)}`,
                 type: tower.type,
                 x: tower.x + Math.cos(tower.angle) * 14,
                 y: tower.y + Math.sin(tower.angle) * 14,
-                targetId: bestEnemy.id,
-                targetX: bestEnemy.x,
-                targetY: bestEnemy.y,
+                targetId: targetEn.id,
+                targetX: targetEn.x,
+                targetY: targetEn.y,
                 speed: tower.type === 'cannon' ? 310 : tower.type === 'frost' ? 390 : 480,
-                damage: dmg,
-                splashRadius: def.splashRadius,
+                damage: projDmg,
+                splashRadius: effSplash,
                 slowFactor: def.slowFactor,
                 slowDuration: def.slowDuration,
-                color: def.accentColor,
+                burnDps: cannonBurnDps,
+                burnDuration: cannonBurnDps ? 3.5 : undefined,
+                color: isCrit ? '#F5B700' : def.accentColor,
               });
+            };
+
+            fireProjectile(bestEnemy, finalDmg);
+
+            // Multishot Core for Rapid & Frost turrets
+            if ((tower.type === 'arrow' || tower.type === 'frost') && mods.multishotBonus > 0) {
+              for (let m = 1; m <= mods.multishotBonus && m < inRange.length; m += 1) {
+                fireProjectile(inRange[m].enemy, Math.max(1, Math.round(finalDmg * 0.65)));
+              }
             }
           }
         }
@@ -634,14 +853,28 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         if (dist <= step + 8) {
           if (proj.splashRadius) {
             spawnParticles(proj.targetX, proj.targetY, '#FB923C', 14, 130);
-            for (let j = st.enemies.length - 1; j >= 0; j -= 1) {
-              const candidate = st.enemies[j];
-              if (Math.hypot(candidate.x - proj.targetX, candidate.y - proj.targetY) <= proj.splashRadius) {
-                applyDamageToEnemy(st, candidate, proj.damage, proj.slowFactor, proj.slowDuration);
-              }
+            const splashTargets = st.enemies.filter(
+              (cand) => Math.hypot(cand.x - proj.targetX, cand.y - proj.targetY) <= proj.splashRadius!
+            );
+            for (const candidate of splashTargets) {
+              applyDamageToEnemy(st, candidate, proj.damage, {
+                sourceType: proj.type,
+                slowFactor: proj.slowFactor,
+                slowDuration: proj.slowDuration,
+                burnDps: proj.burnDps,
+                burnDuration: proj.burnDuration,
+                allowChain: true,
+              });
             }
           } else if (target) {
-            applyDamageToEnemy(st, target, proj.damage, proj.slowFactor, proj.slowDuration);
+            applyDamageToEnemy(st, target, proj.damage, {
+              sourceType: proj.type,
+              slowFactor: proj.slowFactor,
+              slowDuration: proj.slowDuration,
+              burnDps: proj.burnDps,
+              burnDuration: proj.burnDuration,
+              allowChain: true,
+            });
           }
           st.projectiles.splice(i, 1);
         } else {
@@ -650,10 +883,15 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         }
       }
 
-      // Update laser beams, particles & floating texts
+      // Update laser/lightning beams, flame cones, particles & floating texts
       for (let i = st.beams.length - 1; i >= 0; i -= 1) {
         st.beams[i].life -= dt;
         if (st.beams[i].life <= 0) st.beams.splice(i, 1);
+      }
+
+      for (let i = st.flameCones.length - 1; i >= 0; i -= 1) {
+        st.flameCones[i].life -= dt;
+        if (st.flameCones[i].life <= 0) st.flameCones.splice(i, 1);
       }
 
       for (let i = st.particles.length - 1; i >= 0; i -= 1) {
@@ -692,7 +930,67 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           syncHudFromEngine();
         } else {
           st.prepTimer = 10.0;
+          // Trigger EXACTLY 3 Core Drafts per stage at spaced wave milestones
+          if (finishedWave && activeCoresRef.current.length < 3) {
+            const draftIdx = coreDraftWaves.indexOf(finishedWave.waveNumber);
+            if (draftIdx !== -1) {
+              const draftNum = draftIdx + 1;
+              const choices = rollCoreChoices(
+                activeCoresRef.current.map((c) => c.id),
+                draftNum
+              );
+              setPendingCoreChoices(choices);
+              setCurrentDraftNumber(draftNum);
+              setSlotRerolls([true, true, true]);
+            }
+          }
           syncHudFromEngine();
+        }
+      }
+    };
+
+    const handleEnemyDeath = (
+      st: EngineState,
+      enemy: EnemyInstance,
+      allowDeathExplosion: boolean
+    ) => {
+      const idx = st.enemies.indexOf(enemy);
+      if (idx === -1) return;
+      st.enemies.splice(idx, 1);
+
+      const mods = coreModsRef.current;
+      const killGold = enemy.rewardGold;
+      st.gold += killGold;
+      st.score += enemy.score;
+      setTotalGoldEarned((prev) => prev + killGold);
+      soundFx.playEnemyKill();
+      spawnParticles(enemy.x, enemy.y, '#F5B700', 10, 105);
+      spawnFloatingText(enemy.x, enemy.y - 12, `+${killGold}g`, '#F5B700');
+
+      // Bastion Leech Core: heal +1 HP every N kills
+      if (mods.killHealEvery > 0) {
+        st.killsSinceHeal += 1;
+        if (st.killsSinceHeal >= mods.killHealEvery) {
+          st.killsSinceHeal = 0;
+          if (st.hp < st.maxHp) {
+            st.hp = Math.min(st.maxHp, st.hp + 1);
+            spawnFloatingText(enemy.x, enemy.y - 28, '+1 HP Thành!', '#22C55E');
+          }
+        }
+      }
+
+      // Cluster Death Explosion Core
+      if (allowDeathExplosion && mods.deathExplosionPct > 0) {
+        const boomDmg = Math.max(8, Math.round(enemy.maxHp * mods.deathExplosionPct));
+        spawnParticles(enemy.x, enemy.y, '#F97316', 18, 150);
+        const nearby = st.enemies.filter(
+          (other) => Math.hypot(other.x - enemy.x, other.y - enemy.y) <= 84
+        );
+        for (const other of nearby) {
+          applyDamageToEnemy(st, other, boomDmg, {
+            allowChain: false,
+            allowDeathExplosion: false,
+          });
         }
       }
     };
@@ -701,27 +999,118 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       st: EngineState,
       enemy: EnemyInstance,
       damage: number,
-      slowFactor?: number,
-      slowDuration?: number
-    ) => {
-      const idx = st.enemies.indexOf(enemy);
-      if (idx === -1) return;
-      enemy.hp -= damage;
-      enemy.hitFlash = 0.08;
-      if (slowFactor && slowDuration) {
-        enemy.slowFactor = Math.min(enemy.slowFactor, slowFactor);
-        enemy.slowTimer = Math.max(enemy.slowTimer, slowDuration);
+      opts?: {
+        sourceType?: TowerType;
+        slowFactor?: number;
+        slowDuration?: number;
+        burnDps?: number;
+        burnDuration?: number;
+        allowChain?: boolean;
+        allowDeathExplosion?: boolean;
       }
-      spawnParticles(enemy.x, enemy.y, slowFactor ? '#7DD3FC' : '#FEF08A', 4, 65);
+    ) => {
+      if (st.enemies.indexOf(enemy) === -1) return;
+      const mods = coreModsRef.current;
+
+      // Apply Armor Shred & Boss Breaker multipliers
+      let effDamage = damage;
+      if (enemy.shredTimer > 0) {
+        effDamage *= 1 + enemy.shredBonus;
+      }
+      if (mods.bossDamageBonus > 0 && enemy.isArmored) {
+        effDamage *= 1 + mods.bossDamageBonus;
+      }
+      const finalHit = Math.max(1, Math.round(effDamage));
+
+      enemy.hp -= finalHit;
+      enemy.hitFlash = 0.08;
+
+      // Apply Slow & Deep Freeze
+      if (opts?.slowFactor && opts?.slowDuration) {
+        enemy.slowFactor = Math.min(enemy.slowFactor, opts.slowFactor);
+        enemy.slowTimer = Math.max(enemy.slowTimer, opts.slowDuration);
+        if (opts.sourceType === 'frost' && mods.freezeChance > 0 && Math.random() < mods.freezeChance) {
+          enemy.freezeTimer = Math.max(enemy.freezeTimer, 1.3);
+          spawnFloatingText(enemy.x, enemy.y - 24, 'ĐÓNG BĂNG!', '#7DD3FC');
+        }
+      }
+
+      // Apply Armor Shred Core
+      if (mods.armorShredBonus > 0) {
+        enemy.shredTimer = Math.max(enemy.shredTimer, 3.0);
+        enemy.shredBonus = Math.max(enemy.shredBonus, mods.armorShredBonus);
+      }
+
+      // Apply Poison Core
+      if (mods.poisonDps > 0) {
+        enemy.poisonTimer = Math.max(enemy.poisonTimer, 3.5);
+        enemy.poisonDps = Math.max(enemy.poisonDps, mods.poisonDps);
+      }
+
+      // Apply Burn DoT (Flame turret or Napalm Core)
+      if (opts?.burnDps && opts?.burnDuration) {
+        enemy.burnTimer = Math.max(enemy.burnTimer, opts.burnDuration);
+        enemy.burnDps = Math.max(enemy.burnDps, opts.burnDps);
+      }
+
+      // Apply Knockback Core
+      if (opts?.allowChain && mods.knockbackChance > 0 && Math.random() < mods.knockbackChance) {
+        const prevPt = pathPoints[Math.max(0, enemy.pathIndex - 1)];
+        const bdx = prevPt.x - enemy.x;
+        const bdy = prevPt.y - enemy.y;
+        const bdist = Math.hypot(bdx, bdy);
+        const pushDist = enemy.isBoss ? 10 : 22;
+        if (bdist > 2) {
+          const move = Math.min(pushDist, bdist);
+          enemy.x += (bdx / bdist) * move;
+          enemy.y += (bdy / bdist) * move;
+        }
+      }
+
+      // Apply Chain Lightning Core (jumps to up to 2 nearby enemies)
+      if (
+        opts?.allowChain &&
+        mods.chainLightningChance > 0 &&
+        Math.random() < mods.chainLightningChance
+      ) {
+        const arcDmg = Math.max(4, Math.round(finalHit * 0.55));
+        const targets = st.enemies
+          .filter((c) => c.id !== enemy.id && Math.hypot(c.x - enemy.x, c.y - enemy.y) <= 120)
+          .slice(0, 2);
+        for (const arcTarget of targets) {
+          st.beams.push({
+            x1: enemy.x,
+            y1: enemy.y,
+            x2: arcTarget.x,
+            y2: arcTarget.y,
+            color: '#38BDF8',
+            jagged: true,
+            life: 0.14,
+            maxLife: 0.14,
+          });
+          applyDamageToEnemy(st, arcTarget, arcDmg, { allowChain: false });
+        }
+      }
+
+      spawnParticles(
+        enemy.x,
+        enemy.y,
+        opts?.slowFactor ? '#7DD3FC' : opts?.burnDps ? '#FB923C' : '#FEF08A',
+        4,
+        65
+      );
+
+      // Executioner Core check
+      if (enemy.hp > 0 && mods.executeThreshold > 0) {
+        const thresh = enemy.isBoss ? mods.executeThreshold * 0.55 : mods.executeThreshold;
+        if (enemy.hp / enemy.maxHp <= thresh) {
+          enemy.hp = 0;
+          spawnFloatingText(enemy.x, enemy.y - 26, 'KẾT LIỄU!', '#EF4444');
+        }
+      }
 
       if (enemy.hp <= 0) {
-        st.enemies.splice(idx, 1);
-        st.gold += enemy.rewardGold;
-        st.score += enemy.score;
-        setTotalGoldEarned((prev) => prev + enemy.rewardGold);
-        soundFx.playEnemyKill();
-        spawnParticles(enemy.x, enemy.y, '#F5B700', 10, 105);
-        spawnFloatingText(enemy.x, enemy.y - 12, `+${enemy.rewardGold}g`, '#F5B700');
+        handleEnemyDeath(st, enemy, opts?.allowDeathExplosion ?? true);
       }
     };
 
@@ -741,8 +1130,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       }
 
       // Draw empty tower pads
+      const mods = coreModsRef.current;
       const activeType = selectedTowerTypeRef.current;
-      const canAfford = st.gold >= TOWER_DEFINITIONS[activeType].cost;
+      const activeBuildCost = getDiscountedCost(TOWER_DEFINITIONS[activeType].cost, mods.costDiscount);
+      const canAfford = st.gold >= activeBuildCost;
       const occupiedPads = new Set(st.towers.map((t) => t.padIndex));
 
       stage.towerPads.forEach((pad, idx) => {
@@ -754,7 +1145,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             const cy = pad.y * TILE_SIZE + TILE_SIZE / 2;
             ctx.save();
             ctx.beginPath();
-            ctx.arc(cx, cy, TOWER_DEFINITIONS[activeType].range[0], 0, Math.PI * 2);
+            ctx.arc(cx, cy, Math.round(TOWER_DEFINITIONS[activeType].range[0] * mods.rangeMult), 0, Math.PI * 2);
             ctx.fillStyle = canAfford ? 'rgba(34, 197, 94, 0.11)' : 'rgba(239, 68, 68, 0.11)';
             ctx.fill();
             ctx.strokeStyle = canAfford ? 'rgba(34, 197, 94, 0.7)' : 'rgba(239, 68, 68, 0.7)';
@@ -770,6 +1161,29 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       drawPortal(ctx, stage.path[0], st.time);
       drawCastle(ctx, stage.path[stage.path.length - 1], st.hp, st.maxHp, st.time);
 
+      // Draw flame cones below enemies/towers
+      for (const cone of st.flameCones) {
+        ctx.save();
+        ctx.translate(cone.x, cone.y);
+        ctx.rotate(cone.angle);
+        const alpha = Math.max(0, cone.life / cone.maxLife);
+        ctx.globalAlpha = alpha * 0.65;
+        ctx.fillStyle = '#F97316';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, cone.range, -0.48, 0.48);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#FEF08A';
+        ctx.globalAlpha = alpha * 0.8;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, cone.range * 0.62, -0.26, 0.26);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Draw placed towers
       for (const tower of st.towers) {
         const def = TOWER_DEFINITIONS[tower.type];
@@ -781,8 +1195,27 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           tower.level,
           tower.angle,
           tower.id === selectedTowerIdRef.current,
-          def.range[tower.level - 1]
+          Math.round(def.range[tower.level - 1] * mods.rangeMult)
         );
+
+        // Crisp green pixel upward chevron when tower has enough gold to upgrade
+        const nextUpgradeCost =
+          tower.level < 3
+            ? getDiscountedCost(def.upgradeCosts[tower.level - 1], mods.costDiscount)
+            : Infinity;
+        if (tower.level < 3 && st.gold >= nextUpgradeCost) {
+          const bounce = Math.round(Math.sin(st.time * 6) * 1.5);
+          const bx = Math.round(tower.x + 12);
+          const by = Math.round(tower.y - 20 + bounce);
+          ctx.fillStyle = '#052E16';
+          ctx.fillRect(bx - 1, by - 1, 10, 10);
+          ctx.fillStyle = '#22C55E';
+          ctx.fillRect(bx, by, 8, 8);
+          ctx.fillStyle = '#F0FDF4';
+          ctx.fillRect(bx + 3, by + 1, 2, 2);
+          ctx.fillRect(bx + 2, by + 3, 4, 2);
+          ctx.fillRect(bx + 1, by + 5, 6, 2);
+        }
       }
 
       // Draw enemies sorted by y for clean pixel depth
@@ -797,19 +1230,33 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           en.maxHp,
           st.time + en.animOffset,
           en.slowTimer > 0,
-          en.hitFlash
+          en.hitFlash,
+          {
+            frozen: en.freezeTimer > 0,
+            poisoned: en.poisonTimer > 0,
+            burning: en.burnTimer > 0,
+            shredded: en.shredTimer > 0,
+          }
         );
       }
 
-      // Draw laser beams
+      // Draw laser & jagged Tesla/Chain Lightning beams
       for (const beam of st.beams) {
         ctx.save();
         ctx.globalAlpha = beam.life / beam.maxLife;
-        ctx.strokeStyle = '#F5D0FE';
-        ctx.lineWidth = 5;
         ctx.beginPath();
         ctx.moveTo(beam.x1, beam.y1);
+        if (beam.jagged) {
+          const mx1 = beam.x1 + (beam.x2 - beam.x1) * 0.33 + (Math.random() - 0.5) * 14;
+          const my1 = beam.y1 + (beam.y2 - beam.y1) * 0.33 + (Math.random() - 0.5) * 14;
+          const mx2 = beam.x1 + (beam.x2 - beam.x1) * 0.66 + (Math.random() - 0.5) * 14;
+          const my2 = beam.y1 + (beam.y2 - beam.y1) * 0.66 + (Math.random() - 0.5) * 14;
+          ctx.lineTo(mx1, my1);
+          ctx.lineTo(mx2, my2);
+        }
         ctx.lineTo(beam.x2, beam.y2);
+        ctx.strokeStyle = beam.jagged ? '#E0F2FE' : '#F5D0FE';
+        ctx.lineWidth = beam.jagged ? 4 : 5;
         ctx.stroke();
         ctx.strokeStyle = beam.color;
         ctx.lineWidth = 2;
@@ -853,7 +1300,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       const rawDt = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (!pausedRef.current) {
+      if (!pausedRef.current && !pendingCoreRef.current) {
         updateSimulation(rawDt * speedRef.current);
       }
       renderFrame();
@@ -869,7 +1316,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [stage, startNextWave, spawnFloatingText, spawnParticles, syncHudFromEngine]);
+  }, [stage, coreDraftWaves, startNextWave, spawnFloatingText, spawnParticles, syncHudFromEngine]);
 
   // Canvas pointer helpers
   const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -925,13 +1372,14 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
 
     if (clickedPadIdx !== -1) {
       const def = TOWER_DEFINITIONS[selectedTowerType];
-      if (st.gold < def.cost) {
+      const effectiveCost = getDiscountedCost(def.cost, coreMods.costDiscount);
+      if (st.gold < effectiveCost) {
         soundFx.playWrong();
         const pad = stage.towerPads[clickedPadIdx];
         spawnFloatingText(
           pad.x * TILE_SIZE + 24,
           pad.y * TILE_SIZE + 8,
-          `Thiếu ${def.cost - st.gold}g — Trả lời câu hỏi!`,
+          `Thiếu ${effectiveCost - st.gold}g — Trả lời câu hỏi!`,
           '#FCA5A5'
         );
         return;
@@ -949,14 +1397,14 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         level: 1,
         angle: 0,
         cooldown: 0.1,
-        totalSpent: def.cost,
+        totalSpent: effectiveCost,
       };
-      st.gold -= def.cost;
+      st.gold -= effectiveCost;
       st.towers.push(newTower);
       setSelectedTowerId(newTower.id);
       soundFx.playBuild();
       spawnParticles(tx, ty, def.color, 12, 95);
-      spawnFloatingText(tx, ty - 22, `-${def.cost}g`, '#FEF08A');
+      spawnFloatingText(tx, ty - 22, `-${effectiveCost}g`, '#FEF08A');
       syncHudFromEngine();
       return;
     }
@@ -970,7 +1418,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     if (!selectedTower) return;
     if (selectedTower.level >= 3) return;
     const def = TOWER_DEFINITIONS[selectedTower.type];
-    const cost = def.upgradeCosts[selectedTower.level - 1];
+    const cost = getDiscountedCost(def.upgradeCosts[selectedTower.level - 1], coreMods.costDiscount);
     const st = engineRef.current;
 
     if (st.gold < cost) {
@@ -1001,6 +1449,46 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     syncHudFromEngine();
   };
 
+  const handlePickCore = (core: CoreDefinition) => {
+    const st = engineRef.current;
+    setActiveCores((prev) => [...prev, core]);
+    setPendingCoreChoices(null);
+    setSlotRerolls([true, true, true]);
+
+    if (core.effects.castleMaxHpBonus) {
+      st.maxHp += core.effects.castleMaxHpBonus;
+    }
+    if (core.effects.castleHeal) {
+      st.hp = Math.min(st.maxHp, st.hp + core.effects.castleHeal);
+    }
+
+    soundFx.playUpgrade();
+    spawnFloatingText(CANVAS_WIDTH / 2, 110, `Kích hoạt: ${core.name}!`, '#38BDF8');
+    syncHudFromEngine();
+  };
+
+  // TFT / LoL style individual per-slot reroll
+  const handleRerollSlot = (slotIndex: number) => {
+    if (!pendingCoreChoices || !slotRerolls[slotIndex]) return;
+    const excludeIds = [
+      ...activeCores.map((c) => c.id),
+      ...pendingCoreChoices.map((c) => c.id),
+    ];
+    const replacement = rollSingleCore(excludeIds, currentDraftNumber);
+    setPendingCoreChoices((prev) => {
+      if (!prev) return prev;
+      const next = [...prev];
+      next[slotIndex] = replacement;
+      return next;
+    });
+    setSlotRerolls((prev) => {
+      const next: [boolean, boolean, boolean] = [...prev];
+      next[slotIndex] = false;
+      return next;
+    });
+    soundFx.playBuild();
+  };
+
   const handleRestart = () => {
     engineRef.current = buildInitialEngineState(stage);
     savedResultRef.current = false;
@@ -1013,6 +1501,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     setTotalGoldEarned(stage.startingGold);
     setAnsweredChoice(null);
     setAnswerFeedback(null);
+    setActiveCores([]);
+    setPendingCoreChoices(null);
+    setCurrentDraftNumber(1);
+    setSlotRerolls([true, true, true]);
     setIsPaused(false);
     setSaveError(null);
     setQuestion(
@@ -1021,7 +1513,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     syncHudFromEngine();
   };
 
-  // Answer English Vocabulary Question -> Earn Gold!
+  // Answer English Vocabulary Question -> Earn Gold! (5-tier streak ladder)
   const handleSelectChoice = useCallback(
     (label: 'A' | 'B' | 'C' | 'D') => {
       if (answeredChoice || engineRef.current.status !== 'PLAYING') return;
@@ -1035,9 +1527,21 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
 
       if (choice.isCorrect) {
         const nextStreak = streak + 1;
-        const goldReward = 20 + Math.min(nextStreak - 1, 3) * 5; // 20g, 25g, 30g, 35g max
+        const mods = coreModsRef.current;
+        const baseReward = STREAK_GOLD[Math.min(nextStreak, 5) - 1];
+        const coreBonus =
+          mods.quizGoldFlat + (nextStreak >= 4 ? mods.streakBoostQuizGold : 0);
+        const goldReward = baseReward + coreBonus;
         engineRef.current.gold += goldReward;
-        engineRef.current.score += 15 + nextStreak * 5;
+        engineRef.current.score += 15 + nextStreak * 6;
+
+        // Scholar Pulse Core: instantly reset all tower cooldowns on right answer
+        if (mods.quizResetsCooldown) {
+          for (const t of engineRef.current.towers) {
+            t.cooldown = 0;
+          }
+        }
+
         setStreak(nextStreak);
         setMaxStreak((prev) => Math.max(prev, nextStreak));
         setCorrectCount((prev) => prev + 1);
@@ -1048,7 +1552,12 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           meaningReveal: `${question.word.english} (${question.word.partOfSpeech}) = ${question.word.meaning}`,
         });
         soundFx.playCorrect(nextStreak);
-        spawnFloatingText(CANVAS_WIDTH / 2, 46, `+${goldReward} Vàng! (Chuỗi ${nextStreak})`, '#F5B700');
+        spawnFloatingText(
+          CANVAS_WIDTH / 2,
+          46,
+          `+${goldReward} Vàng! (Chuỗi ${nextStreak})`,
+          '#F5B700'
+        );
         syncHudFromEngine();
 
         window.setTimeout(() => {
@@ -1102,7 +1611,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     ]
   );
 
-  // Keyboard hotkeys: 1-4 for towers, A/B/C/D for quiz choices, Space for pause
+  // Keyboard hotkeys: 1-6 for towers, A/B/C/D for quiz choices, Space for pause
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -1113,6 +1622,8 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       else if (key === '2') setSelectedTowerType('frost');
       else if (key === '3') setSelectedTowerType('cannon');
       else if (key === '4') setSelectedTowerType('laser');
+      else if (key === '5') setSelectedTowerType('tesla');
+      else if (key === '6') setSelectedTowerType('flame');
       else if (key === 'A' || key === 'B' || key === 'C' || key === 'D') {
         handleSelectChoice(key);
       } else if (e.code === 'Space') {
@@ -1130,7 +1641,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     soundFx.setEnabled(next);
   };
 
-  const nextGoldReward = 20 + Math.min(streak, 3) * 5;
+  const nextGoldReward =
+    STREAK_GOLD[Math.min(streak, 4)] +
+    coreMods.quizGoldFlat +
+    (streak + 1 >= 4 ? coreMods.streakBoostQuizGold : 0);
   const nextStageObj = STAGES.find((s) => s.id === stage.id + 1) ?? null;
   const earnedStars =
     hud.status === 'VICTORY'
@@ -1182,24 +1696,19 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             </div>
           </div>
 
-          {/* Center Core Resource Meters */}
+          {/* Center Core Resource Meters (Gold moved to bottom dock for easy management) */}
           <div className="flex items-center gap-4 sm:gap-5 font-mono text-xs sm:text-sm tabular-nums">
             <div className="flex items-center gap-1.5 text-emerald-400 font-bold whitespace-nowrap">
               <Heart className="w-4 h-4 fill-emerald-400 text-emerald-400" />
               <span>{hud.hp}/{hud.maxHp}</span>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[#F5B700] font-bold whitespace-nowrap">
-              <Coins className="w-4 h-4" />
-              <span>{hud.gold} Vàng</span>
-            </div>
-
-            <div className="hidden md:flex items-center gap-1.5 text-sky-300 font-bold whitespace-nowrap">
+            <div className="flex items-center gap-1.5 text-sky-300 font-bold whitespace-nowrap">
               <Trophy className="w-4 h-4" />
               <span>{hud.score} điểm</span>
             </div>
 
-            <div className="hidden lg:flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
+            <div className="hidden sm:flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
               <Shield className="w-4 h-4 text-slate-400" />
               <span>{hud.towerCount} tháp</span>
             </div>
@@ -1262,29 +1771,73 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             className="w-full h-auto block cursor-crosshair select-none"
           />
 
+          {/* Active Cores Compact Strip (bottom-left of canvas, zero layout shift) */}
+          {activeCores.length > 0 && hud.status === 'PLAYING' && !pendingCoreChoices && (
+            <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[46%]">
+              {activeCores.map((core, idx) => {
+                const tierStyle =
+                  core.tier === 'prismatic'
+                    ? 'border-[#38BDF8] bg-[#0C253A]/95 text-sky-200'
+                    : core.tier === 'gold'
+                      ? 'border-[#F5B700] bg-[#2D2006]/95 text-amber-200'
+                      : 'border-slate-400 bg-[#15202E]/95 text-slate-100';
+                return (
+                  <div
+                    key={`${core.id}_${idx}`}
+                    title={`${core.name} (${core.tierLabel}): ${core.description}`}
+                    className={`px-2 py-1 border-2 text-[11px] font-bold flex items-center gap-1.5 shadow-[0_2px_0_#070B11] ${tierStyle}`}
+                  >
+                    <Cpu className="w-3 h-3 shrink-0" />
+                    <span className="whitespace-nowrap">{core.name}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Selected Tower Inline Upgrade/Sell Bar */}
-          {selectedTower && hud.status === 'PLAYING' && (
+          {selectedTower && hud.status === 'PLAYING' && !pendingCoreChoices && (
             <div className="absolute bottom-3 right-3 bg-[#15202E]/95 pixel-panel px-3.5 py-2.5 flex flex-wrap items-center gap-3">
               <div>
                 <div className="text-xs font-bold text-white">
                   {TOWER_DEFINITIONS[selectedTower.type].name} · Lv.{selectedTower.level}
                 </div>
                 <div className="text-[11px] font-mono text-slate-300 tabular-nums">
-                  Sát thương: {TOWER_DEFINITIONS[selectedTower.type].damage[selectedTower.level - 1]} · Tầm:{' '}
-                  {TOWER_DEFINITIONS[selectedTower.type].range[selectedTower.level - 1]}
+                  Sát thương:{' '}
+                  {Math.round(
+                    TOWER_DEFINITIONS[selectedTower.type].damage[selectedTower.level - 1] *
+                      coreMods.damageMult
+                  )}{' '}
+                  · Tầm:{' '}
+                  {Math.round(
+                    TOWER_DEFINITIONS[selectedTower.type].range[selectedTower.level - 1] *
+                      coreMods.rangeMult
+                  )}
                 </div>
               </div>
 
               {selectedTower.level < 3 ? (
-                <button
-                  type="button"
-                  onClick={handleUpgradeTower}
-                  className="px-3 py-1.5 text-xs font-bold bg-[#F5B700] text-[#0F1722] pixel-btn flex items-center gap-1 whitespace-nowrap"
-                >
-                  <ArrowUpCircle className="w-3.5 h-3.5" />
-                  Nâng Lv.{selectedTower.level + 1} (-
-                  {TOWER_DEFINITIONS[selectedTower.type].upgradeCosts[selectedTower.level - 1]}g)
-                </button>
+                (() => {
+                  const upgradeCost = getDiscountedCost(
+                    TOWER_DEFINITIONS[selectedTower.type].upgradeCosts[selectedTower.level - 1],
+                    coreMods.costDiscount
+                  );
+                  const canUpgrade = hud.gold >= upgradeCost;
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleUpgradeTower}
+                      className={`px-3 py-1.5 text-xs font-bold pixel-btn flex items-center gap-1 whitespace-nowrap ${
+                        canUpgrade
+                          ? 'bg-[#22C55E] text-[#052E16] shadow-[0_0_14px_rgba(34,197,94,0.65),inset_0_3px_0_rgba(255,255,255,0.3),0_4px_0_#070B11]'
+                          : 'bg-[#334155] text-slate-300'
+                      }`}
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5" />
+                      Nâng Lv.{selectedTower.level + 1} (-{upgradeCost}g)
+                    </button>
+                  );
+                })()
               ) : (
                 <span className="text-xs font-mono font-bold text-[#F5B700] px-2">CẤP TỐI ĐA</span>
               )}
@@ -1300,8 +1853,100 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             </div>
           )}
 
+          {/* Core / Augment Selection Overlay (3 Drafts per Stage + Individual Per-Slot Reroll) */}
+          {pendingCoreChoices && hud.status === 'PLAYING' && (
+            <div className="absolute inset-0 bg-[#070B11]/88 flex items-center justify-center p-4 z-20">
+              <div className="bg-[#15202E] pixel-panel p-5 sm:p-6 max-w-3xl w-full space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-mono font-bold text-[#38BDF8] tracking-wider">
+                      CHỌN LÕI CÔNG NGHỆ ({currentDraftNumber}/3) · HOÀN THÀNH ĐỢT{' '}
+                      {engineRef.current.waveIndex + 1}
+                    </p>
+                    <h2 className="text-lg sm:text-xl font-bold text-white mt-0.5">
+                      Chọn 1 trong 3 Lõi hiệu ứng đặc biệt · Mỗi ô có 1 lượt đổi riêng
+                    </h2>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  {pendingCoreChoices.map((core, idx) => {
+                    const canRerollThisSlot = slotRerolls[idx];
+                    const cardStyle =
+                      core.tier === 'prismatic'
+                        ? 'border-[#38BDF8] bg-[#0E2438] shadow-[0_0_14px_rgba(56,189,248,0.28)]'
+                        : core.tier === 'gold'
+                          ? 'border-[#F5B700] bg-[#261D0A] shadow-[0_0_12px_rgba(245,183,0,0.22)]'
+                          : 'border-slate-400 bg-[#1B2838]';
+                    const tierTextColor =
+                      core.tier === 'prismatic'
+                        ? 'text-[#38BDF8]'
+                        : core.tier === 'gold'
+                          ? 'text-[#F5B700]'
+                          : 'text-slate-300';
+                    const btnColor =
+                      core.tier === 'prismatic'
+                        ? 'bg-[#38BDF8] text-[#082032]'
+                        : core.tier === 'gold'
+                          ? 'bg-[#F5B700] text-[#0F1722]'
+                          : 'bg-[#22C55E] text-[#052E16]';
+
+                    return (
+                      <div
+                        key={`${idx}_${core.id}`}
+                        className={`border-[3px] p-4 flex flex-col justify-between gap-3 transition-colors ${cardStyle}`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-xs font-mono font-bold ${tierTextColor}`}>
+                              {core.tierLabel}
+                            </span>
+                            <Cpu className={`w-4 h-4 ${tierTextColor}`} />
+                          </div>
+                          <h3 className="text-base font-bold text-white leading-snug">
+                            {core.name}
+                          </h3>
+                          <p className="text-xs font-mono font-bold text-emerald-300">
+                            {core.shortTag}
+                          </p>
+                          <p className="text-xs text-slate-200 leading-relaxed">
+                            {core.description}
+                          </p>
+                        </div>
+
+                        <div className="space-y-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handlePickCore(core)}
+                            className={`w-full py-2 px-3 text-xs font-bold pixel-btn whitespace-nowrap ${btnColor}`}
+                          >
+                            Chọn Lõi Này
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!canRerollThisSlot}
+                            onClick={() => handleRerollSlot(idx)}
+                            className={`w-full py-1.5 px-2.5 text-[11px] font-bold border-2 flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                              canRerollThisSlot
+                                ? 'bg-[#253549] hover:bg-[#314660] text-slate-100 border-[#090F17] cursor-pointer'
+                                : 'bg-[#121A26] text-slate-500 border-[#1E293B] cursor-not-allowed'
+                            }`}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            {canRerollThisSlot ? 'Đổi riêng lõi này (1)' : 'Đã dùng lượt đổi'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Pause Overlay */}
-          {isPaused && hud.status === 'PLAYING' && (
+          {isPaused && hud.status === 'PLAYING' && !pendingCoreChoices && (
             <div className="absolute inset-0 bg-[#070B11]/75 flex items-center justify-center p-4">
               <div className="bg-[#162231] pixel-panel p-6 text-center max-w-sm w-full space-y-4">
                 <h2 className="text-2xl font-bold text-white">Đang Tạm Dừng</h2>
@@ -1416,70 +2061,113 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
 
         {/* Bottom Interactive Turret Shop + Live English Vocabulary Quiz Dock */}
         <section className="bg-[#F4EFE6] text-[#111827] pixel-panel-light p-4 space-y-3.5">
-          {/* Row 1: Streak Gold Multiplier + 4 Pixel Turret Selector Buttons */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b-2 border-[#D6CEC2]">
-            {/* Streak Meter */}
-            <div className="flex items-center gap-3 flex-wrap">
-              <div>
-                <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-                  Chuỗi đúng kiếm vàng
+          {/* Row 1: Player Gold Balance + 5-Tier Streak Ladder + 6 Pixel Turret Selector Buttons */}
+          <div className="space-y-2.5 pb-3 border-b-2 border-[#D6CEC2]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Prominent Gold Counter + 5-Tier Streak Ladder */}
+              <div className="flex items-center gap-3.5 flex-wrap">
+                <div className="bg-[#15202E] text-white border-2 border-[#0B111A] shadow-[0_3px_0_rgba(15,23,34,0.25)] px-3.5 py-1.5 flex items-center gap-2.5 min-w-[138px]">
+                  <Coins className="w-5 h-5 text-[#F5B700] shrink-0" />
+                  <div>
+                    <div className="text-[10px] font-bold text-slate-400 uppercase leading-none">
+                      Vàng hiện có
+                    </div>
+                    <div className="font-mono text-lg font-bold text-[#F5B700] tabular-nums leading-tight">
+                      {hud.gold}g
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 mt-1">
-                  {[1, 2, 3, 4].map((step) => (
-                    <span
-                      key={step}
-                      className={`w-7 h-6 flex items-center justify-center font-mono text-xs font-bold border-2 ${
-                        streak >= step
-                          ? 'bg-[#F5B700] border-[#0F1722] text-[#0F1722]'
-                          : 'bg-white border-slate-300 text-slate-400'
-                      }`}
-                    >
-                      {step === 4 ? '4+' : step}
+
+                <div>
+                  <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                    Chuỗi đúng 5 bậc kiếm vàng
+                  </div>
+                  <div className="flex items-center gap-1 mt-1">
+                    {[1, 2, 3, 4, 5].map((step) => (
+                      <span
+                        key={step}
+                        className={`w-7 h-6 flex items-center justify-center font-mono text-xs font-bold border-2 ${
+                          streak >= step
+                            ? step === 5
+                              ? 'bg-[#F5B700] border-[#451A03] text-[#451A03]'
+                              : 'bg-[#22C55E] border-[#052E16] text-[#052E16]'
+                            : 'bg-white border-slate-300 text-slate-400'
+                        }`}
+                      >
+                        {step === 5 ? '5+' : step}
+                      </span>
+                    ))}
+                    <span className="text-xs font-bold text-emerald-700 ml-1.5 whitespace-nowrap tabular-nums">
+                      +{nextGoldReward}g / câu
                     </span>
-                  ))}
-                  <span className="text-xs font-bold text-emerald-700 ml-1 whitespace-nowrap">
-                    Đúng câu tới: +{nextGoldReward} Vàng
-                  </span>
+                  </div>
                 </div>
+              </div>
+
+              <div className="text-xs font-mono text-slate-600 whitespace-nowrap">
+                Lõi đã chọn: <strong className="text-slate-900">{activeCores.length}/3</strong>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span>Phím 1–6 chọn tháp</span>
               </div>
             </div>
 
-            {/* 4 Turret Selector Buttons */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {/* 6 Turret Selector Buttons — fixed-height compact grid, lights up bright green when affordable */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
               {TOWER_ORDER.map((tType) => {
                 const def = TOWER_DEFINITIONS[tType];
+                const effectiveCost = getDiscountedCost(def.cost, coreMods.costDiscount);
                 const isSelected = selectedTowerType === tType;
-                const affordable = hud.gold >= def.cost;
+                const affordable = hud.gold >= effectiveCost;
+
+                let btnClass = '';
+                if (affordable && isSelected) {
+                  btnClass =
+                    'bg-[#16A34A] text-white border-[#052E16] shadow-[0_0_10px_rgba(34,197,94,0.5),0_3px_0_#052E16]';
+                } else if (affordable) {
+                  btnClass =
+                    'bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#052E16] border-[#16A34A] shadow-[0_3px_0_#15803D]';
+                } else if (isSelected) {
+                  btnClass =
+                    'bg-[#334155] text-slate-200 border-[#0F1722] shadow-[0_3px_0_#0F1722]';
+                } else {
+                  btnClass =
+                    'bg-slate-100 text-slate-500 border-slate-300 hover:border-slate-400';
+                }
+
                 return (
                   <button
                     key={tType}
                     type="button"
                     onClick={() => setSelectedTowerType(tType)}
-                    className={`px-3 py-2 text-left border-2 transition-colors ${
-                      isSelected
-                        ? 'bg-[#15202E] text-white border-[#0F1722] shadow-[0_3px_0_#F5B700]'
-                        : 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
-                    }`}
+                    className={`h-[52px] px-2.5 py-1.5 text-left border-2 transition-colors flex flex-col justify-center ${btnClass}`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold truncate">
                         [{def.hotkey}] {def.name}
                       </span>
                       <span
-                        className={`font-mono text-xs font-bold tabular-nums whitespace-nowrap ${
+                        className={`font-mono text-[11px] font-bold tabular-nums shrink-0 ${
                           affordable
                             ? isSelected
-                              ? 'text-[#F5B700]'
-                              : 'text-amber-700'
-                            : 'text-red-500'
+                              ? 'text-[#FEF08A]'
+                              : 'text-[#15803D]'
+                            : isSelected
+                              ? 'text-red-300'
+                              : 'text-red-500'
                         }`}
                       >
-                        {def.cost}g
+                        {effectiveCost}g
                       </span>
                     </div>
                     <div
-                      className={`text-[11px] truncate mt-0.5 ${
-                        isSelected ? 'text-slate-300' : 'text-slate-500'
+                      className={`text-[10px] truncate mt-0.5 ${
+                        affordable
+                          ? isSelected
+                            ? 'text-emerald-50'
+                            : 'text-emerald-900/80'
+                          : isSelected
+                            ? 'text-slate-300'
+                            : 'text-slate-400'
                       }`}
                     >
                       {def.shortDesc}

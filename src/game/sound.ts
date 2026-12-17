@@ -88,13 +88,18 @@ class SoundManager {
     this.playTone(750, 0.1, 'triangle', 0.08, 0.07, 880);
   }
 
-  public playShoot(type: 'arrow' | 'frost' | 'cannon' | 'laser'): void {
+  public playShoot(type: 'arrow' | 'frost' | 'cannon' | 'laser' | 'tesla' | 'flame'): void {
     if (type === 'arrow') {
       this.playTone(680, 0.045, 'square', 0.035, 0, 320);
     } else if (type === 'frost') {
       this.playTone(960, 0.08, 'triangle', 0.045, 0, 620);
     } else if (type === 'cannon') {
       this.playTone(165, 0.13, 'sawtooth', 0.06, 0, 60);
+    } else if (type === 'tesla') {
+      this.playTone(1480, 0.055, 'square', 0.04, 0, 820);
+      this.playTone(1120, 0.045, 'sawtooth', 0.03, 0.03, 1620);
+    } else if (type === 'flame') {
+      this.playTone(230, 0.075, 'sawtooth', 0.032, 0, 125);
     } else {
       this.playTone(1240, 0.09, 'sawtooth', 0.045, 0, 480);
     }
