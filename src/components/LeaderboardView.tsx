@@ -92,7 +92,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUsernam
                       <span className="text-xs text-slate-400 ml-2">@{entry.username}</span>
                     </td>
                     <td className="py-3 px-4 text-right font-bold text-[#F5B700]">
-                      {entry.totalStars}/30 ★
+                      {entry.totalStars}/45 ★
                     </td>
                     <td className="py-3 px-4 text-right text-slate-200">
                       Màn {entry.unlockedStage}

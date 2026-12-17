@@ -69,6 +69,7 @@ interface TowerInstance {
   cooldown: number;
   totalSpent: number;
   spawnPop: number; // 0..1.2 scale bounce when built, upgraded, or energized by Core
+  jamTimer: number; // Disabled by boss skills (Omen, Darius, Ekko, Aatrox)
 }
 
 interface EnemyInstance {
@@ -100,6 +101,17 @@ interface EnemyInstance {
   phaseFlash: number;
   healTimer: number;
   blinkTimer: number;
+  skillTimer: number;
+  windWallTimer: number;
+  intangibleTimer: number;
+  overdriveTimer: number;
+  revivedOnce: boolean;
+  mordeShieldTriggered: boolean;
+  nextDashHpRatio: number;
+  shadowX: number;
+  shadowY: number;
+  shadowPathIndex: number;
+  shadowTimer: number;
   hitFlash: number;
   rewardGold: number;
   score: number;
@@ -211,6 +223,16 @@ interface EngineState {
   status: 'PLAYING' | 'VICTORY' | 'DEFEAT';
 }
 
+interface ActiveBossHud {
+  name: string;
+  skillDesc?: string;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  enraged: boolean;
+}
+
 interface HudSnapshot {
   gold: number;
   hp: number;
@@ -222,6 +244,7 @@ interface HudSnapshot {
   prepTimer: number;
   towerCount: number;
   status: 'PLAYING' | 'VICTORY' | 'DEFEAT';
+  activeBoss: ActiveBossHud | null;
 }
 
 interface TowerDefenseGameProps {
@@ -285,6 +308,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     prepTimer: 15,
     towerCount: 0,
     status: 'PLAYING',
+    activeBoss: null,
   }));
 
   const [selectedTowerType, setSelectedTowerType] = useState<TowerType>('arrow');
@@ -293,7 +317,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
   const [gameSpeed, setGameSpeed] = useState<1 | 2>(1);
   const [isPaused, setIsPaused] = useState(false);
   const [soundOn, setSoundOn] = useState(() => soundFx.isEnabled());
-  const [quizDirection, setQuizDirection] = useState<QuizDirection>('vi_to_en');
+  const [quizDirection, setQuizDirection] = useState<QuizDirection>('mixed');
 
   // Quiz & telemetry state
   const [streak, setStreak] = useState(0);
@@ -369,11 +393,24 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
   stagePoolRef.current = stagePool;
 
   const [question, setQuestion] = useState<QuizQuestion>(() =>
-    generateQuizQuestion(stagePool, vocabulary, 'vi_to_en', [], player.wordMastery)
+    generateQuizQuestion(stagePool, vocabulary, 'mixed', [], player.wordMastery)
   );
 
   const syncHudFromEngine = useCallback(() => {
     const st = engineRef.current;
+    const boss = st.enemies.find((e) => e.isBoss);
+    const activeBoss: ActiveBossHud | null = boss
+      ? {
+          name: ENEMY_SPECS[boss.type].name,
+          skillDesc: ENEMY_SPECS[boss.type].bossSkillDesc,
+          hp: Math.max(0, Math.ceil(boss.hp)),
+          maxHp: boss.maxHp,
+          shield: Math.max(0, Math.ceil(boss.shield)),
+          maxShield: boss.maxShield,
+          enraged: boss.enraged,
+        }
+      : null;
+
     setHud({
       gold: st.gold,
       hp: st.hp,
@@ -385,6 +422,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       prepTimer: Math.ceil(Math.max(0, st.prepTimer)),
       towerCount: st.towers.length,
       status: st.status,
+      activeBoss,
     });
   }, [stage.waves.length]);
 
@@ -603,6 +641,186 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       y: pt.y * TILE_SIZE + TILE_SIZE / 2,
     }));
 
+    const advanceAlongPath = (
+      startX: number,
+      startY: number,
+      startPathIndex: number,
+      distance: number
+    ) => {
+      let remaining = distance;
+      let cursorIdx = startPathIndex;
+      let cx = startX;
+      let cy = startY;
+      while (remaining > 0 && cursorIdx < pathPoints.length) {
+        const pt = pathPoints[cursorIdx];
+        const isFinalCastle = cursorIdx === pathPoints.length - 1;
+        const bdx = pt.x - cx;
+        const bdy = pt.y - cy;
+        const bdist = Math.hypot(bdx, bdy);
+        const maxAllowed = isFinalCastle ? Math.max(0, bdist - 52) : bdist;
+        if (maxAllowed <= 1) break;
+        if (remaining >= maxAllowed) {
+          cx += (bdx / bdist) * maxAllowed;
+          cy += (bdy / bdist) * maxAllowed;
+          remaining -= maxAllowed;
+          if (isFinalCastle) break;
+          cursorIdx += 1;
+        } else {
+          cx += (bdx / bdist) * remaining;
+          cy += (bdy / bdist) * remaining;
+          remaining = 0;
+        }
+      }
+      return {
+        x: cx,
+        y: cy,
+        pathIndex: cursorIdx,
+        movedDist: Math.hypot(cx - startX, cy - startY),
+      };
+    };
+
+    const jamNearbyTowers = (
+      st: EngineState,
+      x: number,
+      y: number,
+      radius: number,
+      duration: number,
+      color: string
+    ) => {
+      let jammedCount = 0;
+      for (const tw of st.towers) {
+        if (Math.hypot(tw.x - x, tw.y - y) <= radius) {
+          tw.jamTimer = Math.max(tw.jamTimer, duration);
+          jammedCount += 1;
+          spawnParticles(tw.x, tw.y, color, 8, 85);
+          spawnFloatingText(tw.x, tw.y - 22, 'NHIỄU TRỤ!', color);
+        }
+      }
+      if (jammedCount > 0) {
+        spawnShockwave(x, y, radius, color, 4, 0.42);
+      }
+    };
+
+    const makeEnemy = (
+      type: EnemyType,
+      x: number,
+      y: number,
+      pathIndex: number,
+      hp: number,
+      shield: number,
+      hpMultiplier: number,
+      speed: number,
+      hitFlash = 0
+    ): EnemyInstance => {
+      const spec = ENEMY_SPECS[type];
+      const isBoss = Boolean(spec.isBoss);
+      return {
+        id: `en_${Math.random().toString(36).slice(2, 9)}`,
+        type: spec.type,
+        x,
+        y,
+        pathIndex,
+        hp,
+        maxHp: hp,
+        shield,
+        maxShield: shield,
+        hpMultiplier,
+        speed,
+        slowTimer: 0,
+        slowFactor: 1,
+        freezeTimer: 0,
+        poisonTimer: 0,
+        poisonDps: 0,
+        burnTimer: 0,
+        burnDps: 0,
+        shredTimer: 0,
+        shredBonus: 0,
+        isBoss,
+        isArmored: Boolean(spec.isArmored || isBoss),
+        armorMult: spec.armorMult ?? 1,
+        enraged: false,
+        hasted: false,
+        phaseFlash: 0,
+        healTimer: spec.healCooldown ? spec.healCooldown * 0.65 : 0,
+        blinkTimer: spec.blinkCooldown ? spec.blinkCooldown * 0.75 : 0,
+        skillTimer: isBoss ? 3.2 : 0,
+        windWallTimer: 0,
+        intangibleTimer: 0,
+        overdriveTimer: 0,
+        revivedOnce: false,
+        mordeShieldTriggered: false,
+        nextDashHpRatio: type === 'boss_jett' ? 0.8 : 0,
+        shadowX: x,
+        shadowY: y,
+        shadowPathIndex: pathIndex,
+        shadowTimer: 0,
+        hitFlash,
+        rewardGold: spec.rewardGold,
+        score: spec.score,
+        castleDamage: spec.castleDamage,
+        animOffset: Math.random() * 6,
+      };
+    };
+
+    const spawnBossMinions = (
+      st: EngineState,
+      boss: EnemyInstance,
+      minionType: EnemyType,
+      count: number,
+      hpScale: number
+    ) => {
+      const mSpec = ENEMY_SPECS[minionType];
+      const mods = coreModsRef.current;
+      const mHp = Math.max(
+        18,
+        Math.round(mSpec.baseHp * boss.hpMultiplier * hpScale * Math.max(0.6, 1 + mods.enemyHpBonus - mods.chronoSpawnHpCut))
+      );
+      const mShield = mSpec.shieldRatio ? Math.round(mHp * mSpec.shieldRatio) : 0;
+      const mSpd = mSpec.speed * Math.max(0.6, 1 + mods.enemySpeedBonus - mods.chronoSpawnSlow);
+      for (let k = 0; k < count; k += 1) {
+        const ang = (k / Math.max(1, count)) * Math.PI * 2 + 0.35;
+        st.enemies.push(
+          makeEnemy(
+            minionType,
+            boss.x + Math.cos(ang) * 18,
+            boss.y + Math.sin(ang) * 18,
+            boss.pathIndex,
+            mHp,
+            mShield,
+            boss.hpMultiplier,
+            mSpd,
+            0.12
+          )
+        );
+      }
+    };
+
+    const triggerPhoenixRebirth = (st: EngineState, enemy: EnemyInstance) => {
+      enemy.revivedOnce = true;
+      enemy.hp = Math.round(enemy.maxHp * 0.65);
+      const rebirthShield = Math.round(enemy.maxHp * 0.25);
+      enemy.shield = rebirthShield;
+      enemy.maxShield = Math.max(enemy.maxShield, rebirthShield);
+      enemy.speed *= 1.3;
+      enemy.slowTimer = 0;
+      enemy.slowFactor = 1;
+      enemy.freezeTimer = 0;
+      enemy.hitFlash = 0.25;
+      st.shakeTimer = Math.max(st.shakeTimer, 0.28);
+      st.screenFlash = { color: 'rgba(249, 115, 22, 0.24)', life: 0.32, maxLife: 0.32 };
+      spawnShockwave(enemy.x, enemy.y, 110, '#F97316', 5, 0.55);
+      spawnShockwave(enemy.x, enemy.y, 68, '#FEF08A', 3, 0.4);
+      spawnParticles(enemy.x, enemy.y, '#F97316', 28, 170, 40);
+      soundFx.playBossAlert();
+      spawnFloatingText(enemy.x, enemy.y - 38, 'HỒI SINH TÁI SINH!', '#FDBA74');
+      triggerActionBanner(
+        '🔥 PHOENIX: TÁI SINH!',
+        'Hồi 65% HP + 25% Khiên Lửa & tăng mạnh tốc độ +30%!',
+        'amber',
+        2100
+      );
+    };
+
     const updateSimulation = (dt: number) => {
       const st = engineRef.current;
       if (st.status !== 'PLAYING') return;
@@ -619,54 +837,35 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         }
       }
 
-      // Spawn queued enemies (apply Chrono Spawn Aura + Energy Shields + dramatic Boss/Special alerts)
+      // Spawn queued enemies (progressive late-wave toughness + Core debuffs + Chrono Aura)
       const mods = coreModsRef.current;
       while (st.spawnQueue.length > 0 && st.spawnQueue[0].spawnAt <= st.time) {
         const nextSpawn = st.spawnQueue.shift()!;
         const spec = ENEMY_SPECS[nextSpawn.enemyType];
         const isBoss = Boolean(spec.isBoss);
-        const baseScaledHp = Math.round(spec.baseHp * nextSpawn.hpMultiplier);
+        const lateWaveMult = isBoss ? 1 : 1 + Math.max(0, st.waveIndex - 2) * 0.11;
+        const baseScaledHp = Math.round(spec.baseHp * nextSpawn.hpMultiplier * lateWaveMult);
         // Bosses resist half of Chrono Spawn Aura HP cut & slow
         const hpCut = isBoss ? mods.chronoSpawnHpCut * 0.5 : mods.chronoSpawnHpCut;
         const spdCut = isBoss ? mods.chronoSpawnSlow * 0.5 : mods.chronoSpawnSlow;
-        const finalHp = Math.max(10, Math.round(baseScaledHp * (1 - hpCut)));
+        const netHpMult = Math.max(0.55, 1 + mods.enemyHpBonus - hpCut);
+        const netSpdMult = Math.max(0.55, 1 + mods.enemySpeedBonus - spdCut);
+        const finalHp = Math.max(10, Math.round(baseScaledHp * netHpMult));
         const finalShield = spec.shieldRatio ? Math.round(finalHp * spec.shieldRatio) : 0;
-        const finalSpeed = spec.speed * (1 - spdCut);
-        st.enemies.push({
-          id: `en_${Math.random().toString(36).slice(2, 9)}`,
-          type: spec.type,
-          x: pathPoints[0].x,
-          y: pathPoints[0].y,
-          pathIndex: 1,
-          hp: finalHp,
-          maxHp: finalHp,
-          shield: finalShield,
-          maxShield: finalShield,
-          hpMultiplier: nextSpawn.hpMultiplier,
-          speed: finalSpeed,
-          slowTimer: 0,
-          slowFactor: 1,
-          freezeTimer: 0,
-          poisonTimer: 0,
-          poisonDps: 0,
-          burnTimer: 0,
-          burnDps: 0,
-          shredTimer: 0,
-          shredBonus: 0,
-          isBoss,
-          isArmored: Boolean(spec.isArmored || isBoss),
-          armorMult: spec.armorMult ?? 1,
-          enraged: false,
-          hasted: false,
-          phaseFlash: 0,
-          healTimer: spec.healCooldown ? spec.healCooldown * 0.65 : 0,
-          blinkTimer: spec.blinkCooldown ? spec.blinkCooldown * 0.75 : 0,
-          hitFlash: 0,
-          rewardGold: spec.rewardGold,
-          score: spec.score,
-          castleDamage: spec.castleDamage,
-          animOffset: Math.random() * 6,
-        });
+        const finalSpeed = spec.speed * netSpdMult;
+
+        st.enemies.push(
+          makeEnemy(
+            spec.type,
+            pathPoints[0].x,
+            pathPoints[0].y,
+            1,
+            finalHp,
+            finalShield,
+            nextSpawn.hpMultiplier,
+            finalSpeed
+          )
+        );
 
         if (isBoss) {
           st.shakeTimer = Math.max(st.shakeTimer, 0.28);
@@ -674,12 +873,14 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           spawnShockwave(pathPoints[0].x, pathPoints[0].y, 96, '#EF4444', 5, 0.55);
           spawnParticles(pathPoints[0].x, pathPoints[0].y, '#EF4444', 22, 145);
           soundFx.playBossAlert();
+          const hpSummary = `HP ${finalHp.toLocaleString('vi-VN')}${finalShield > 0 ? ` + Khiên ${finalShield.toLocaleString('vi-VN')}` : ''}`;
           triggerActionBanner(
-            `⚠ ${spec.name} XUẤT HIỆN!`,
-            `HP ${finalHp.toLocaleString('vi-VN')}${finalShield > 0 ? ` + Khiên ${finalShield.toLocaleString('vi-VN')}` : ''} · Cuồng nộ <50% HP`,
+            `⚠ BOSS RA TRẬN: ${spec.name.toUpperCase()}!`,
+            spec.bossSkillDesc ? `${spec.bossSkillDesc} · ${hpSummary}` : `${hpSummary} · Cuồng nộ <50% HP`,
             'red',
-            2300
+            3200
           );
+          syncHudFromEngine();
         } else if (spec.specialAlert && !seenSpecialTypesRef.current.has(spec.type)) {
           seenSpecialTypesRef.current.add(spec.type);
           spawnShockwave(pathPoints[0].x, pathPoints[0].y, 64, '#38BDF8', 3, 0.42);
@@ -704,13 +905,16 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         enemy.hasted = boosted;
       }
 
-      // Move enemies along waypoints & tick DoT / Freeze / Armor Shred / Special Abilities
+      // Move enemies along waypoints & tick DoT / Freeze / Armor Shred / Special & Boss Abilities
       for (let i = st.enemies.length - 1; i >= 0; i -= 1) {
         const enemy = st.enemies[i];
         if (!enemy) continue;
         const spec = ENEMY_SPECS[enemy.type];
         if (enemy.hitFlash > 0) enemy.hitFlash -= dt;
         if (enemy.phaseFlash > 0) enemy.phaseFlash -= dt;
+        if (enemy.windWallTimer > 0) enemy.windWallTimer = Math.max(0, enemy.windWallTimer - dt);
+        if (enemy.intangibleTimer > 0) enemy.intangibleTimer = Math.max(0, enemy.intangibleTimer - dt);
+        if (enemy.overdriveTimer > 0) enemy.overdriveTimer = Math.max(0, enemy.overdriveTimer - dt);
         if (enemy.slowTimer > 0) {
           enemy.slowTimer -= dt;
           if (enemy.slowTimer <= 0) enemy.slowFactor = 1;
@@ -723,7 +927,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           enemy.freezeTimer -= dt;
         }
 
-        // Tick Poison & Burn DoTs (bypass energy shield slowly or erode shield first)
+        // Tick Poison & Burn DoTs
         let dotDamage = 0;
         if (enemy.poisonTimer > 0) {
           enemy.poisonTimer -= dt;
@@ -734,7 +938,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           dotDamage += enemy.burnDps * dt;
         }
         if (dotDamage > 0) {
-          const mult = enemy.shredTimer > 0 ? 1 + enemy.shredBonus : 1;
+          const mult = (enemy.shredTimer > 0 ? 1 + enemy.shredBonus : 1) * (enemy.intangibleTimer > 0 ? 0.5 : 1);
           const dmgNow = dotDamage * mult;
           if (enemy.shield > 0) {
             enemy.shield = Math.max(0, enemy.shield - dmgNow);
@@ -742,14 +946,194 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             enemy.hp -= dmgNow;
           }
           if (enemy.hp <= 0) {
-            handleEnemyDeath(st, enemy, true);
-            continue;
+            if (enemy.type === 'boss_phoenix' && !enemy.revivedOnce) {
+              triggerPhoenixRebirth(st, enemy);
+            } else {
+              handleEnemyDeath(st, enemy, true);
+              continue;
+            }
           }
         }
 
         // Frozen solid enemies cannot move or cast special abilities
         if (enemy.freezeTimer > 0) {
           continue;
+        }
+
+        // Zed's Living Shadow Clone -> Teleport straight to shadow across bends!
+        if (enemy.type === 'boss_zed' && enemy.shadowTimer > 0) {
+          enemy.shadowTimer -= dt;
+          if (enemy.shadowTimer <= 0) {
+            const oldX = enemy.x;
+            const oldY = enemy.y;
+            enemy.x = enemy.shadowX;
+            enemy.y = enemy.shadowY;
+            enemy.pathIndex = enemy.shadowPathIndex;
+            enemy.phaseFlash = 0.34;
+            enemy.slowTimer = 0;
+            enemy.slowFactor = 1;
+            st.beams.push({
+              x1: oldX,
+              y1: oldY,
+              x2: enemy.x,
+              y2: enemy.y,
+              color: '#DC2626',
+              jagged: true,
+              life: 0.28,
+              maxLife: 0.28,
+            });
+            spawnShockwave(enemy.x, enemy.y, 72, '#DC2626', 4, 0.42);
+            spawnParticles(oldX, oldY, '#1E293B', 14, 110);
+            spawnParticles(enemy.x, enemy.y, '#EF4444', 18, 140);
+            spawnFloatingText(enemy.x, enemy.y - 34, 'DỊCH CHUYỂN BÓNG!', '#F87171');
+          }
+        }
+
+        // Unique LoL / Valorant Boss Active Skills
+        if (enemy.isBoss && enemy.type.startsWith('boss_')) {
+          enemy.skillTimer -= dt;
+          if (enemy.skillTimer <= 0) {
+            if (enemy.type === 'boss_garen') {
+              enemy.skillTimer = 5.5;
+              enemy.slowTimer = 0;
+              enemy.slowFactor = 1;
+              const heal = Math.round(enemy.maxHp * 0.08);
+              const bonusShield = Math.round(enemy.maxHp * 0.12);
+              enemy.hp = Math.min(enemy.maxHp, enemy.hp + heal);
+              enemy.shield += bonusShield;
+              enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+              spawnShockwave(enemy.x, enemy.y, 72, '#F5B700', 4, 0.44);
+              spawnParticles(enemy.x, enemy.y, '#FDE047', 16, 120, 25);
+              spawnFloatingText(enemy.x, enemy.y - 32, 'LÒNG DŨNG CẢM!', '#FDE047');
+            } else if (enemy.type === 'boss_yasuo') {
+              enemy.skillTimer = 6.0;
+              enemy.windWallTimer = 2.2;
+              spawnShockwave(enemy.x, enemy.y, 76, '#38BDF8', 4, 0.44);
+              spawnParticles(enemy.x, enemy.y, '#BAE6FD', 16, 125);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'TƯỜNG GIÓ (-65% ĐẠN)!', '#7DD3FC');
+            } else if (enemy.type === 'boss_omen') {
+              enemy.skillTimer = 5.2;
+              const res = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, 105);
+              if (res.movedDist > 12) {
+                st.beams.push({
+                  x1: enemy.x,
+                  y1: enemy.y,
+                  x2: res.x,
+                  y2: res.y,
+                  color: '#7C3AED',
+                  jagged: true,
+                  life: 0.25,
+                  maxLife: 0.25,
+                });
+                spawnParticles(enemy.x, enemy.y, '#581C87', 14, 110);
+                enemy.x = res.x;
+                enemy.y = res.y;
+                enemy.pathIndex = res.pathIndex;
+                enemy.phaseFlash = 0.3;
+              }
+              jamNearbyTowers(st, enemy.x, enemy.y, 135, 1.6, '#A855F7');
+              spawnFloatingText(enemy.x, enemy.y - 34, 'BƯỚC CHÂN BÓNG TỐI!', '#C084FC');
+            } else if (enemy.type === 'boss_zed') {
+              if (enemy.shadowTimer <= 0) {
+                enemy.skillTimer = 5.0;
+                const proj = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, 140);
+                if (proj.movedDist > 18) {
+                  enemy.shadowX = proj.x;
+                  enemy.shadowY = proj.y;
+                  enemy.shadowPathIndex = proj.pathIndex;
+                  enemy.shadowTimer = 0.85;
+                  spawnShockwave(proj.x, proj.y, 46, '#DC2626', 3, 0.4);
+                  spawnParticles(proj.x, proj.y, '#991B1B', 14, 95);
+                  spawnFloatingText(enemy.x, enemy.y - 32, 'PHÂN THÂN BÓNG TỐI!', '#EF4444');
+                }
+              } else {
+                enemy.skillTimer = 1.5;
+              }
+            } else if (enemy.type === 'boss_sage') {
+              enemy.skillTimer = 5.5;
+              spawnShockwave(enemy.x, enemy.y, 135, '#10B981', 4, 0.48);
+              spawnParticles(enemy.x, enemy.y, '#34D399', 18, 120, 25);
+              for (const ally of st.enemies) {
+                if (Math.hypot(ally.x - enemy.x, ally.y - enemy.y) <= 135) {
+                  const healAmt = Math.round(ally.maxHp * 0.13);
+                  ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
+                }
+              }
+              spawnBossMinions(st, enemy, 'virus_mini', 2, 0.9);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'NGỌC HỒI SINH!', '#34D399');
+            } else if (enemy.type === 'boss_reyna') {
+              enemy.skillTimer = 5.5;
+              const heal = Math.round(enemy.maxHp * 0.1);
+              enemy.hp = Math.min(enemy.maxHp, enemy.hp + heal);
+              enemy.intangibleTimer = 1.4;
+              spawnShockwave(enemy.x, enemy.y, 74, '#C026D3', 4, 0.44);
+              spawnParticles(enemy.x, enemy.y, '#E879F9', 18, 130);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'BẤT DIỆT (-50% ST)!', '#F0ABFC');
+            } else if (enemy.type === 'boss_darius') {
+              enemy.skillTimer = 5.0;
+              const missingHp = Math.max(0, enemy.maxHp - enemy.hp);
+              const heal = Math.round(missingHp * 0.1 + enemy.maxHp * 0.04);
+              enemy.hp = Math.min(enemy.maxHp, enemy.hp + heal);
+              spawnShockwave(enemy.x, enemy.y, 130, '#DC2626', 5, 0.46);
+              spawnParticles(enemy.x, enemy.y, '#EF4444', 20, 145);
+              jamNearbyTowers(st, enemy.x, enemy.y, 130, 1.1, '#EF4444');
+              spawnFloatingText(enemy.x, enemy.y - 34, 'TÀN SÁT!', '#F87171');
+            } else if (enemy.type === 'boss_chamber') {
+              enemy.skillTimer = 4.8;
+              const res = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, 130);
+              if (res.movedDist > 12) {
+                st.beams.push({
+                  x1: enemy.x,
+                  y1: enemy.y,
+                  x2: res.x,
+                  y2: res.y,
+                  color: '#F5B700',
+                  jagged: false,
+                  life: 0.25,
+                  maxLife: 0.25,
+                });
+                spawnParticles(enemy.x, enemy.y, '#F5B700', 14, 115);
+                enemy.x = res.x;
+                enemy.y = res.y;
+                enemy.pathIndex = res.pathIndex;
+                enemy.phaseFlash = 0.28;
+              }
+              const bonusShield = Math.round(enemy.maxHp * 0.16);
+              enemy.shield += bonusShield;
+              enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+              spawnShockwave(enemy.x, enemy.y, 68, '#F5B700', 4, 0.42);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'ĐIỂM HẸN HOÀNG KIM!', '#FDE047');
+            } else if (enemy.type === 'boss_aatrox') {
+              enemy.skillTimer = 4.5;
+              const heal = Math.round(enemy.maxHp * 0.11);
+              enemy.hp = Math.min(enemy.maxHp, enemy.hp + heal);
+              spawnShockwave(enemy.x, enemy.y, 120, '#B91C1C', 5, 0.48);
+              spawnParticles(enemy.x, enemy.y, '#EF4444', 22, 150);
+              jamNearbyTowers(st, enemy.x, enemy.y, 120, 0.9, '#EF4444');
+              spawnFloatingText(enemy.x, enemy.y - 34, 'CHIẾN BINH TẬN THẾ!', '#FCA5A5');
+            } else if (enemy.type === 'boss_neon') {
+              enemy.skillTimer = 4.6;
+              enemy.overdriveTimer = 2.2;
+              enemy.slowTimer = 0;
+              enemy.slowFactor = 1;
+              const bonusShield = Math.round(enemy.maxHp * 0.18);
+              enemy.shield += bonusShield;
+              enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+              spawnShockwave(enemy.x, enemy.y, 82, '#38BDF8', 4, 0.44);
+              spawnParticles(enemy.x, enemy.y, '#FDE047', 18, 155);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'CAO TỐC SIÊU THANH!', '#7DD3FC');
+            } else if (enemy.type === 'boss_viego') {
+              enemy.skillTimer = 5.0;
+              spawnShockwave(enemy.x, enemy.y, 125, '#14B8A6', 5, 0.5);
+              spawnParticles(enemy.x, enemy.y, '#2DD4BF', 20, 140);
+              spawnBossMinions(st, enemy, 'glitch_phantom', 1, 0.85);
+              spawnBossMinions(st, enemy, 'virus_mini', 1, 1.0);
+              spawnFloatingText(enemy.x, enemy.y - 34, 'MÀN SƯƠNG ĐEN!', '#5EEAD4');
+            } else {
+              // Threshold-only bosses (Jett, Mordekaiser, Phoenix, Ekko)
+              enemy.skillTimer = 99;
+            }
+          }
         }
 
         // Medic Drone AoE Repair Pulse
@@ -782,48 +1166,24 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             enemy.blinkTimer = spec.blinkCooldown;
             const startX = enemy.x;
             const startY = enemy.y;
-            let remaining = spec.blinkDistance;
-            let cursorIdx = enemy.pathIndex;
-            let cx = enemy.x;
-            let cy = enemy.y;
-            // Advance along path but stop safely before the castle gate waypoint
-            while (remaining > 0 && cursorIdx < pathPoints.length) {
-              const pt = pathPoints[cursorIdx];
-              const isFinalCastle = cursorIdx === pathPoints.length - 1;
-              const bdx = pt.x - cx;
-              const bdy = pt.y - cy;
-              const bdist = Math.hypot(bdx, bdy);
-              const maxAllowed = isFinalCastle ? Math.max(0, bdist - 52) : bdist;
-              if (maxAllowed <= 1) break;
-              if (remaining >= maxAllowed) {
-                cx += (bdx / bdist) * maxAllowed;
-                cy += (bdy / bdist) * maxAllowed;
-                remaining -= maxAllowed;
-                if (isFinalCastle) break;
-                cursorIdx += 1;
-              } else {
-                cx += (bdx / bdist) * remaining;
-                cy += (bdy / bdist) * remaining;
-                remaining = 0;
-              }
-            }
-            if (Math.hypot(cx - startX, cy - startY) > 12) {
-              enemy.x = cx;
-              enemy.y = cy;
-              enemy.pathIndex = cursorIdx;
+            const res = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, spec.blinkDistance);
+            if (res.movedDist > 12) {
+              enemy.x = res.x;
+              enemy.y = res.y;
+              enemy.pathIndex = res.pathIndex;
               enemy.phaseFlash = 0.28;
               st.beams.push({
                 x1: startX,
                 y1: startY,
-                x2: cx,
-                y2: cy,
+                x2: res.x,
+                y2: res.y,
                 color: '#E879F9',
                 jagged: true,
                 life: 0.22,
                 maxLife: 0.22,
               });
               spawnParticles(startX, startY, '#E879F9', 8, 85);
-              spawnParticles(cx, cy, '#22D3EE', 8, 95);
+              spawnParticles(res.x, res.y, '#22D3EE', 8, 95);
             }
           }
         }
@@ -848,7 +1208,15 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         const dy = targetPt.y - enemy.y;
         const dist = Math.hypot(dx, dy);
         const hasteMult = enemy.hasted ? 1.25 : 1;
-        const step = enemy.speed * enemy.slowFactor * hasteMult * dt;
+        const aatroxUnstoppable = enemy.type === 'boss_aatrox' && enemy.hp <= enemy.maxHp * 0.6;
+        const slowExempt = enemy.overdriveTimer > 0 || aatroxUnstoppable;
+        const bossSpeedMult =
+          (enemy.overdriveTimer > 0 ? 1.75 : 1) *
+          (enemy.intangibleTimer > 0 ? 1.45 : 1) *
+          (aatroxUnstoppable ? 1.35 : 1) *
+          (enemy.type === 'boss_darius' ? 1 + 0.35 * (1 - enemy.hp / Math.max(1, enemy.maxHp)) : 1);
+        const effectiveSlow = slowExempt ? 1 : enemy.slowFactor;
+        const step = enemy.speed * effectiveSlow * hasteMult * bossSpeedMult * dt;
 
         if (dist <= step) {
           enemy.x = targetPt.x;
@@ -860,11 +1228,15 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         }
       }
 
-      // Towers target & shoot (with live Core modifiers applied)
+      // Towers target & shoot (with live Core modifiers & boss jam checks)
       const streakActive = streakRef.current >= 4;
       const effectiveRateMult = mods.fireRateMult + (streakActive ? mods.streakBoostFireRate : 0);
 
       for (const tower of st.towers) {
+        if (tower.jamTimer > 0) {
+          tower.jamTimer = Math.max(0, tower.jamTimer - dt);
+          continue;
+        }
         if (tower.cooldown > 0) tower.cooldown -= dt;
         const def = TOWER_DEFINITIONS[tower.type];
         const lvIdx = tower.level - 1;
@@ -1206,49 +1578,32 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         const childSpec = ENEMY_SPECS[deadSpec.splitInto];
         const childHp = Math.max(
           14,
-          Math.round(childSpec.baseHp * enemy.hpMultiplier * (1 - mods.chronoSpawnHpCut))
+          Math.round(
+            childSpec.baseHp *
+              enemy.hpMultiplier *
+              Math.max(0.55, 1 + mods.enemyHpBonus - mods.chronoSpawnHpCut)
+          )
         );
-        const childSpeed = childSpec.speed * (1 - mods.chronoSpawnSlow);
+        const childSpeed =
+          childSpec.speed * Math.max(0.55, 1 + mods.enemySpeedBonus - mods.chronoSpawnSlow);
         spawnShockwave(enemy.x, enemy.y, 44, '#84CC16', 3, 0.34);
         spawnParticles(enemy.x, enemy.y, '#A3E635', 14, 115);
         spawnFloatingText(enemy.x, enemy.y - 24, 'PHÂN BÀO!', '#BEF264');
         for (let sIdx = 0; sIdx < deadSpec.splitCount; sIdx += 1) {
           const offsetAngle = (sIdx / deadSpec.splitCount) * Math.PI * 2 + 0.4;
-          st.enemies.push({
-            id: `en_${Math.random().toString(36).slice(2, 9)}`,
-            type: childSpec.type,
-            x: enemy.x + Math.cos(offsetAngle) * 10,
-            y: enemy.y + Math.sin(offsetAngle) * 10,
-            pathIndex: enemy.pathIndex,
-            hp: childHp,
-            maxHp: childHp,
-            shield: 0,
-            maxShield: 0,
-            hpMultiplier: enemy.hpMultiplier,
-            speed: childSpeed,
-            slowTimer: 0,
-            slowFactor: 1,
-            freezeTimer: 0,
-            poisonTimer: 0,
-            poisonDps: 0,
-            burnTimer: 0,
-            burnDps: 0,
-            shredTimer: 0,
-            shredBonus: 0,
-            isBoss: false,
-            isArmored: false,
-            armorMult: 1,
-            enraged: false,
-            hasted: false,
-            phaseFlash: 0,
-            healTimer: 0,
-            blinkTimer: 0,
-            hitFlash: 0.12,
-            rewardGold: childSpec.rewardGold,
-            score: childSpec.score,
-            castleDamage: childSpec.castleDamage,
-            animOffset: Math.random() * 6,
-          });
+          st.enemies.push(
+            makeEnemy(
+              childSpec.type,
+              enemy.x + Math.cos(offsetAngle) * 10,
+              enemy.y + Math.sin(offsetAngle) * 10,
+              enemy.pathIndex,
+              childHp,
+              0,
+              enemy.hpMultiplier,
+              childSpeed,
+              0.12
+            )
+          );
         }
       }
 
@@ -1285,8 +1640,17 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       if (st.enemies.indexOf(enemy) === -1) return;
       const mods = coreModsRef.current;
 
-      // Apply passive armor (Bosses & Overclock Carriers), Armor Shred & Boss Breaker multipliers
+      // Apply Yasuo Wind Wall (blocks 65% projectile dmg) & Reyna Intangible (50% dmg reduction)
       let effDamage = damage;
+      if (
+        enemy.windWallTimer > 0 &&
+        (opts?.sourceType === 'arrow' || opts?.sourceType === 'frost' || opts?.sourceType === 'cannon')
+      ) {
+        effDamage *= 0.35;
+      }
+      if (enemy.intangibleTimer > 0) {
+        effDamage *= 0.5;
+      }
       if (enemy.shredTimer > 0) {
         effDamage *= 1 + enemy.shredBonus;
       }
@@ -1319,77 +1683,178 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       }
       enemy.hitFlash = 0.08;
 
-      // Boss Enrage Phase (< 50% HP): shockwave + speed surge (+ AI Overlord summons 3 virus_mini!)
-      if (enemy.isBoss && !enemy.enraged && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5) {
-        enemy.enraged = true;
-        enemy.speed *= 1.28;
-        st.shakeTimer = Math.max(st.shakeTimer, 0.24);
-        st.screenFlash = { color: 'rgba(239, 68, 68, 0.18)', life: 0.28, maxLife: 0.28 };
-        spawnShockwave(enemy.x, enemy.y, 88, '#EF4444', 5, 0.5);
-        spawnParticles(enemy.x, enemy.y, '#F97316', 24, 155);
-        soundFx.playBossAlert();
-        spawnFloatingText(enemy.x, enemy.y - 36, 'TRÙM CUỒNG NỘ!', '#EF4444');
-        triggerActionBanner(
-          '🔥 TRÙM CUỒNG NỘ!',
-          enemy.type === 'ai_overlord'
-            ? 'Tốc độ +28% & triệu hồi bầy Mầm Virus hộ tống!'
-            : 'Tốc độ tiến công tăng mạnh +28%!',
-          'red',
-          1900
-        );
-        if (enemy.type === 'ai_overlord') {
-          const miniSpec = ENEMY_SPECS.virus_mini;
-          const miniHp = Math.round(miniSpec.baseHp * enemy.hpMultiplier * 1.35);
-          spawnShockwave(enemy.x, enemy.y, 110, '#A855F7', 4, 0.48);
-          for (let k = 0; k < 3; k += 1) {
-            const ang = (k / 3) * Math.PI * 2;
-            st.enemies.push({
-              id: `en_${Math.random().toString(36).slice(2, 9)}`,
-              type: 'virus_mini',
-              x: enemy.x + Math.cos(ang) * 18,
-              y: enemy.y + Math.sin(ang) * 18,
-              pathIndex: enemy.pathIndex,
-              hp: miniHp,
-              maxHp: miniHp,
-              shield: 0,
-              maxShield: 0,
-              hpMultiplier: enemy.hpMultiplier,
-              speed: miniSpec.speed,
-              slowTimer: 0,
-              slowFactor: 1,
-              freezeTimer: 0,
-              poisonTimer: 0,
-              poisonDps: 0,
-              burnTimer: 0,
-              burnDps: 0,
-              shredTimer: 0,
-              shredBonus: 0,
-              isBoss: false,
-              isArmored: false,
-              armorMult: 1,
-              enraged: false,
-              hasted: false,
-              phaseFlash: 0,
-              healTimer: 0,
-              blinkTimer: 0,
-              hitFlash: 0.12,
-              rewardGold: miniSpec.rewardGold,
-              score: miniSpec.score,
-              castleDamage: miniSpec.castleDamage,
-              animOffset: Math.random() * 6,
+      // Jett Tailwind Dash: dashes 115px forward every 20% HP lost (80%, 60%, 40%, 20%)
+      if (enemy.type === 'boss_jett' && enemy.hp > 0 && enemy.nextDashHpRatio > 0.1) {
+        let dashed = false;
+        while (enemy.hp / enemy.maxHp <= enemy.nextDashHpRatio && enemy.nextDashHpRatio > 0.1) {
+          enemy.nextDashHpRatio -= 0.2;
+          const res = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, 115);
+          if (res.movedDist > 12) {
+            st.beams.push({
+              x1: enemy.x,
+              y1: enemy.y,
+              x2: res.x,
+              y2: res.y,
+              color: '#38BDF8',
+              jagged: false,
+              life: 0.24,
+              maxLife: 0.24,
             });
+            spawnParticles(enemy.x, enemy.y, '#BAE6FD', 12, 120);
+            enemy.x = res.x;
+            enemy.y = res.y;
+            enemy.pathIndex = res.pathIndex;
+            enemy.slowTimer = 0;
+            enemy.slowFactor = 1;
+            enemy.phaseFlash = 0.26;
+            dashed = true;
           }
+        }
+        if (dashed) {
+          spawnShockwave(enemy.x, enemy.y, 64, '#38BDF8', 4, 0.38);
+          spawnFloatingText(enemy.x, enemy.y - 34, 'THUẬN PHONG LƯỚT!', '#7DD3FC');
         }
       }
 
-      // Apply Slow & Deep Freeze (Energy Shield grants CC immunity; Bosses have CC resistance)
-      if (opts?.slowFactor && opts?.slowDuration && enemy.shield <= 0) {
+      // Mordekaiser Indestructible Virtual Shield (< 50% HP -> shield = 50% remaining HP)
+      if (
+        enemy.type === 'boss_mordekaiser' &&
+        !enemy.mordeShieldTriggered &&
+        enemy.hp > 0 &&
+        enemy.hp <= enemy.maxHp * 0.5
+      ) {
+        enemy.mordeShieldTriggered = true;
+        const bonusShield = Math.max(120, Math.round(enemy.hp * 0.5));
+        enemy.shield += bonusShield;
+        enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+        st.shakeTimer = Math.max(st.shakeTimer, 0.22);
+        spawnShockwave(enemy.x, enemy.y, 102, '#14B8A6', 5, 0.52);
+        spawnParticles(enemy.x, enemy.y, '#2DD4BF', 24, 150);
+        soundFx.playBossAlert();
+        spawnFloatingText(enemy.x, enemy.y - 38, `GIÁP ẢO +${bonusShield}!`, '#2DD4BF');
+        triggerActionBanner(
+          '🛡 MORDEKAISER: GIÁP BẤT DIỆT!',
+          `Tạo lớp giáp ảo ${bonusShield.toLocaleString('vi-VN')} (=50% HP còn lại)!`,
+          'emerald',
+          2100
+        );
+      }
+
+      // Viego Ruined Sovereign Phase (< 50% HP -> 45% remaining HP shield + shadow blink)
+      if (
+        enemy.type === 'boss_viego' &&
+        !enemy.mordeShieldTriggered &&
+        enemy.hp > 0 &&
+        enemy.hp <= enemy.maxHp * 0.5
+      ) {
+        enemy.mordeShieldTriggered = true;
+        const bonusShield = Math.max(180, Math.round(enemy.hp * 0.45));
+        enemy.shield += bonusShield;
+        enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+        const res = advanceAlongPath(enemy.x, enemy.y, enemy.pathIndex, 110);
+        if (res.movedDist > 12) {
+          st.beams.push({
+            x1: enemy.x,
+            y1: enemy.y,
+            x2: res.x,
+            y2: res.y,
+            color: '#14B8A6',
+            jagged: true,
+            life: 0.28,
+            maxLife: 0.28,
+          });
+          enemy.x = res.x;
+          enemy.y = res.y;
+          enemy.pathIndex = res.pathIndex;
+          enemy.phaseFlash = 0.3;
+        }
+        st.shakeTimer = Math.max(st.shakeTimer, 0.24);
+        spawnShockwave(enemy.x, enemy.y, 115, '#14B8A6', 5, 0.54);
+        spawnParticles(enemy.x, enemy.y, '#2DD4BF', 26, 160);
+        soundFx.playBossAlert();
+        spawnFloatingText(enemy.x, enemy.y - 38, 'HẮC DIỆT ĐẾ VƯƠNG!', '#5EEAD4');
+        triggerActionBanner(
+          '👑 VIEGO: HẮC DIỆT ĐẾ VƯƠNG!',
+          `Giáp Ảo +${bonusShield.toLocaleString('vi-VN')} & Lướt Xuyên Sương Mù!`,
+          'emerald',
+          2200
+        );
+      }
+
+      // Ekko Chronobreak (< 40% HP once -> heal 35% maxHp + 30% shield + jam nearby towers)
+      if (
+        enemy.type === 'boss_ekko' &&
+        !enemy.revivedOnce &&
+        enemy.hp > 0 &&
+        enemy.hp <= enemy.maxHp * 0.4
+      ) {
+        enemy.revivedOnce = true;
+        const healAmt = Math.round(enemy.maxHp * 0.35);
+        const bonusShield = Math.round(enemy.maxHp * 0.3);
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + healAmt);
+        enemy.shield += bonusShield;
+        enemy.maxShield = Math.max(enemy.maxShield, enemy.shield);
+        enemy.slowTimer = 0;
+        enemy.slowFactor = 1;
+        st.shakeTimer = Math.max(st.shakeTimer, 0.24);
+        st.screenFlash = { color: 'rgba(34, 211, 238, 0.2)', life: 0.3, maxLife: 0.3 };
+        spawnShockwave(enemy.x, enemy.y, 160, '#22D3EE', 5, 0.55);
+        spawnParticles(enemy.x, enemy.y, '#67E8F9', 26, 160);
+        jamNearbyTowers(st, enemy.x, enemy.y, 160, 1.8, '#22D3EE');
+        soundFx.playBossAlert();
+        spawnFloatingText(enemy.x, enemy.y - 38, `ĐẢO NGƯỢC +${healAmt} HP!`, '#67E8F9');
+        triggerActionBanner(
+          '⏳ EKKO: ĐỘT PHÁ THỜI GIAN!',
+          `Hồi ${healAmt.toLocaleString('vi-VN')} HP + Khiên Thời Gian & Gây Nhiễu Trụ!`,
+          'sky',
+          2200
+        );
+      }
+
+      // Boss Enrage Phase (< 50% HP) for standard bosses (non-threshold specialized bosses still get Enrage!)
+      if (enemy.isBoss && !enemy.enraged && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5) {
+        enemy.enraged = true;
+        enemy.speed *= 1.18;
+        st.shakeTimer = Math.max(st.shakeTimer, 0.2);
+        spawnShockwave(enemy.x, enemy.y, 82, '#EF4444', 4, 0.46);
+        spawnParticles(enemy.x, enemy.y, '#F97316', 18, 140);
+        if (enemy.type === 'ai_overlord' || enemy.type === 'media_boss') {
+          st.screenFlash = { color: 'rgba(239, 68, 68, 0.18)', life: 0.28, maxLife: 0.28 };
+          soundFx.playBossAlert();
+          spawnFloatingText(enemy.x, enemy.y - 36, 'TRÙM CUỒNG NỘ!', '#EF4444');
+          triggerActionBanner(
+            '🔥 TRÙM CUỒNG NỘ!',
+            enemy.type === 'ai_overlord'
+              ? 'Tốc độ tăng mạnh & triệu hồi bầy Mầm Virus hộ tống!'
+              : 'Tốc độ tiến công tăng mạnh!',
+            'red',
+            1900
+          );
+          if (enemy.type === 'ai_overlord') {
+            spawnShockwave(enemy.x, enemy.y, 110, '#A855F7', 4, 0.48);
+            spawnBossMinions(st, enemy, 'virus_mini', 3, 1.35);
+          }
+        } else if (
+          enemy.type !== 'boss_mordekaiser' &&
+          enemy.type !== 'boss_viego' &&
+          enemy.type !== 'boss_ekko'
+        ) {
+          spawnFloatingText(enemy.x, enemy.y - 34, 'CUỒNG NỘ!', '#EF4444');
+        }
+      }
+
+      // Apply Slow & Deep Freeze (Energy Shield, Neon Overdrive, & Aatrox <60% grant CC immunity)
+      const slowImmune =
+        enemy.shield > 0 ||
+        enemy.overdriveTimer > 0 ||
+        (enemy.type === 'boss_aatrox' && enemy.hp <= enemy.maxHp * 0.6);
+      if (opts?.slowFactor && opts?.slowDuration && !slowImmune) {
         const cappedSlow = enemy.isBoss ? Math.max(0.75, opts.slowFactor) : opts.slowFactor;
         const cappedDur = enemy.isBoss ? opts.slowDuration * 0.65 : opts.slowDuration;
         enemy.slowFactor = Math.min(enemy.slowFactor, cappedSlow);
         enemy.slowTimer = Math.max(enemy.slowTimer, cappedDur);
         if (opts.sourceType === 'frost' && mods.freezeChance > 0 && Math.random() < mods.freezeChance) {
-          const freezeDur = enemy.isBoss ? 0.6 : 1.3;
+          const freezeDur = enemy.isBoss ? 0.55 : 1.3;
           enemy.freezeTimer = Math.max(enemy.freezeTimer, freezeDur);
           spawnFloatingText(enemy.x, enemy.y - 24, 'ĐÓNG BĂNG!', '#7DD3FC');
         }
@@ -1460,7 +1925,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         65
       );
 
-      // Executioner Core check (half threshold on bosses)
+      // Executioner Core check (half threshold on bosses; respects Phoenix rebirth)
       if (enemy.hp > 0 && mods.executeThreshold > 0) {
         const thresh = enemy.isBoss ? mods.executeThreshold * 0.45 : mods.executeThreshold;
         if (enemy.hp / enemy.maxHp <= thresh) {
@@ -1470,7 +1935,11 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       }
 
       if (enemy.hp <= 0) {
-        handleEnemyDeath(st, enemy, opts?.allowDeathExplosion ?? true);
+        if (enemy.type === 'boss_phoenix' && !enemy.revivedOnce) {
+          triggerPhoenixRebirth(st, enemy);
+        } else {
+          handleEnemyDeath(st, enemy, opts?.allowDeathExplosion ?? true);
+        }
       }
     };
 
@@ -1575,6 +2044,20 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         );
         ctx.restore();
 
+        // Jammed turret visual ring (Omen / Darius / Ekko / Aatrox boss disruption)
+        if (tower.jamTimer > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(192, 132, 252, 0.9)';
+          ctx.fillStyle = 'rgba(88, 28, 135, 0.36)';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(tower.x, tower.y, 22, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+
         // Crisp green pixel upward chevron when tower has enough gold to upgrade
         const nextUpgradeCost =
           tower.level < 3
@@ -1592,6 +2075,46 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           ctx.fillRect(bx + 3, by + 1, 2, 2);
           ctx.fillRect(bx + 2, by + 3, 4, 2);
           ctx.fillRect(bx + 1, by + 5, 6, 2);
+        }
+      }
+
+      // Draw Zed Living Shadow clones & crimson tether before enemies
+      for (const en of st.enemies) {
+        if (en.type === 'boss_zed' && en.shadowTimer > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.78)';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(en.x, en.y);
+          ctx.lineTo(en.shadowX, en.shadowY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const sx = Math.round(en.shadowX);
+          const sy = Math.round(en.shadowY);
+          // Shadow ninja silhouette (legs, torso, spiked shoulders, helmet crest, twin wrist blades)
+          ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+          ctx.fillRect(sx - 8, sy + 6, 6, 12);
+          ctx.fillRect(sx + 2, sy + 6, 6, 12);
+          ctx.fillRect(sx - 11, sy - 12, 22, 20);
+          ctx.fillRect(sx - 20, sy - 14, 10, 8);
+          ctx.fillRect(sx + 10, sy - 14, 10, 8);
+          ctx.fillRect(sx - 10, sy - 27, 20, 15);
+          ctx.fillRect(sx - 3, sy - 31, 6, 8);
+          // Twin crimson-edged shadow wrist blades
+          ctx.fillRect(sx - 30, sy - 4, 15, 4);
+          ctx.fillRect(sx + 15, sy - 4, 15, 4);
+          ctx.fillStyle = '#EF4444';
+          ctx.fillRect(sx - 30, sy - 2, 10, 2);
+          ctx.fillRect(sx + 20, sy - 2, 10, 2);
+          ctx.fillRect(sx - 6, sy - 21, 5, 3);
+          ctx.fillRect(sx + 1, sy - 21, 5, 3);
+          ctx.strokeStyle = '#EF4444';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sx, sy - 4, 24 + Math.sin(st.time * 16) * 3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
         }
       }
 
@@ -1641,6 +2164,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             maxShield: en.maxShield,
             hasted: en.hasted,
             phasing: en.phaseFlash > 0,
+            windWall: en.windWallTimer > 0,
+            intangible: en.intangibleTimer > 0,
+            overdrive: en.overdriveTimer > 0,
+            bossName: en.isBoss ? ENEMY_SPECS[en.type].name : undefined,
           }
         );
       }
@@ -1883,6 +2410,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         cooldown: 0.1,
         totalSpent: effectiveCost,
         spawnPop: 1.0,
+        jamTimer: 0,
       };
       st.gold -= effectiveCost;
       st.towers.push(newTower);
@@ -1960,6 +2488,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     if (core.effects.castleMaxHpBonus) {
       st.maxHp += core.effects.castleMaxHpBonus;
     }
+    if (core.effects.castleMaxHpPenalty) {
+      st.maxHp = Math.max(3, st.maxHp - core.effects.castleMaxHpPenalty);
+      st.hp = Math.min(st.hp, st.maxHp);
+    }
     if (core.effects.castleHeal) {
       st.hp = Math.min(st.maxHp, st.hp + core.effects.castleHeal);
     }
@@ -1990,7 +2522,12 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
 
     soundFx.playCorePick();
     spawnFloatingText(CANVAS_WIDTH / 2, 110, `⚡ ${core.name}!`, coreColor);
-    triggerActionBanner(`⚡ KÍCH HOẠT ${core.name.toUpperCase()}`, core.shortTag, bannerTone, 2200);
+    triggerActionBanner(
+      `⚡ KÍCH HOẠT ${core.name.toUpperCase()}`,
+      `${core.shortTag} · ⚠ ${core.debuffTag}`,
+      bannerTone,
+      2300
+    );
     syncHudFromEngine();
   };
 
@@ -2058,11 +2595,12 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         const nextStreak = streak + 1;
         const mods = coreModsRef.current;
         const baseReward = STREAK_GOLD[Math.min(nextStreak, 5) - 1];
+        const diffScaled = Math.round(baseReward * question.goldMultiplier);
         const coreBonus =
           mods.quizGoldFlat + (nextStreak >= 4 ? mods.streakBoostQuizGold : 0);
-        const goldReward = baseReward + coreBonus;
+        const goldReward = Math.max(10, diffScaled + coreBonus);
         engineRef.current.gold += goldReward;
-        engineRef.current.score += 15 + nextStreak * 6;
+        engineRef.current.score += Math.round((15 + nextStreak * 6) * question.goldMultiplier);
 
         // Scholar Pulse Core: instantly reset all tower cooldowns on right answer
         if (mods.quizResetsCooldown) {
@@ -2071,6 +2609,11 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           }
         }
 
+        const revealText =
+          question.format === 'odd_pair_trap'
+            ? `Cặp sai là "${question.word.english}" — nghĩa đúng: ${question.word.meaning}`
+            : `${question.word.english} (${question.word.partOfSpeech}) = ${question.word.meaning}`;
+
         setStreak(nextStreak);
         setMaxStreak((prev) => Math.max(prev, nextStreak));
         setCorrectCount((prev) => prev + 1);
@@ -2078,14 +2621,14 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
         setAnswerFeedback({
           isCorrect: true,
           goldAwarded: goldReward,
-          meaningReveal: `${question.word.english} (${question.word.partOfSpeech}) = ${question.word.meaning}`,
+          meaningReveal: revealText,
         });
         soundFx.playCorrect(nextStreak);
         spawnFloatingText(
           CANVAS_WIDTH / 2,
           46,
-          `+${goldReward} Vàng! (Chuỗi ${nextStreak})`,
-          '#F5B700'
+          `+${goldReward} Vàng!${question.goldMultiplier > 1 ? ` (x${question.goldMultiplier})` : ''} · Chuỗi ${nextStreak}`,
+          question.difficulty === 'hard' ? '#F472B6' : '#F5B700'
         );
         syncHudFromEngine();
 
@@ -2101,14 +2644,28 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               player.wordMastery
             )
           );
-        }, 420);
+        }, 440);
       } else {
+        const mods = coreModsRef.current;
+        let penaltyText = '';
+        if (mods.wrongGoldPenalty > 0 && engineRef.current.gold > 0) {
+          const lost = Math.min(engineRef.current.gold, mods.wrongGoldPenalty);
+          engineRef.current.gold -= lost;
+          penaltyText = ` (-${lost}g phạt Lõi)`;
+          spawnFloatingText(CANVAS_WIDTH / 2, 56, `-${lost}g (Lõi phạt)`, '#EF4444');
+          syncHudFromEngine();
+        }
+        const wrongReveal =
+          question.format === 'odd_pair_trap'
+            ? `Cặp sai là "${question.word.english}" — nghĩa đúng: ${question.word.meaning}${penaltyText}`
+            : `Đáp án đúng: ${question.word.english} (${question.word.partOfSpeech}) = ${question.word.meaning}${penaltyText}`;
+
         setStreak(0);
         setWrongCount((prev) => prev + 1);
         setAnswerFeedback({
           isCorrect: false,
           goldAwarded: 0,
-          meaningReveal: `Đáp án đúng: ${question.word.english} (${question.word.partOfSpeech}) = ${question.word.meaning}`,
+          meaningReveal: wrongReveal,
         });
         soundFx.playWrong();
 
@@ -2170,10 +2727,12 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     soundFx.setEnabled(next);
   };
 
-  const nextGoldReward =
-    STREAK_GOLD[Math.min(streak, 4)] +
-    coreMods.quizGoldFlat +
-    (streak + 1 >= 4 ? coreMods.streakBoostQuizGold : 0);
+  const nextGoldReward = Math.max(
+    10,
+    Math.round(STREAK_GOLD[Math.min(streak, 4)] * question.goldMultiplier) +
+      coreMods.quizGoldFlat +
+      (streak + 1 >= 4 ? coreMods.streakBoostQuizGold : 0)
+  );
   const nextStageObj = STAGES.find((s) => s.id === stage.id + 1) ?? null;
   const earnedStars =
     hud.status === 'VICTORY'
@@ -2301,11 +2860,52 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             className="w-full h-auto block cursor-crosshair select-none touch-manipulation"
           />
 
+          {/* Persistent Boss Nameplate & HP/Shield Bar whenever a Boss is on the battlefield */}
+          {hud.activeBoss && hud.status === 'PLAYING' && !pendingCoreChoices && (
+            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-10 w-[90%] sm:w-[460px] max-w-[94%] bg-[#20080C]/92 border-[3px] border-[#EF4444] shadow-[0_4px_0_#070B11] px-2.5 py-1.5 sm:px-3.5 sm:py-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-mono font-bold">
+                <span className="text-[#FEF08A] tracking-wide truncate">
+                  ☠ BOSS: {hud.activeBoss.name.toUpperCase()}
+                  {hud.activeBoss.enraged ? ' · CUỒNG NỘ' : ''}
+                </span>
+                <span className="text-red-200 tabular-nums whitespace-nowrap shrink-0">
+                  {hud.activeBoss.hp.toLocaleString('vi-VN')}/{hud.activeBoss.maxHp.toLocaleString('vi-VN')}
+                  {hud.activeBoss.shield > 0
+                    ? ` (+${hud.activeBoss.shield.toLocaleString('vi-VN')})`
+                    : ''}
+                </span>
+              </div>
+              <div className="mt-1 h-2.5 bg-[#090F17] border border-[#450A0A] relative overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#F59E0B] transition-all duration-150"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
+                  }}
+                />
+                {hud.activeBoss.shield > 0 && hud.activeBoss.maxShield > 0 && (
+                  <div
+                    className="absolute inset-y-0 left-0 bg-[#2DD4BF]/85 border-r-2 border-white/80 transition-all duration-150"
+                    style={{
+                      width: `${Math.max(2, Math.min(100, (hud.activeBoss.shield / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
+                    }}
+                  />
+                )}
+              </div>
+              {hud.activeBoss.skillDesc && (
+                <div className="hidden sm:block text-[10px] text-red-100/85 truncate mt-1">
+                  {hud.activeBoss.skillDesc}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Animated Action VFX Banner (Buy / Upgrade / Core Activation / Boss Alert — zero layout shift) */}
           {actionBanner && hud.status === 'PLAYING' && !pendingCoreChoices && (
             <div
               key={actionBanner.key}
-              className={`pointer-events-none absolute top-2.5 sm:top-3 left-1/2 z-10 px-3.5 py-1.5 sm:px-4 sm:py-2 border-[3px] shadow-[0_4px_0_#070B11] text-center max-w-[92%] animate-pixel-banner ${
+              className={`pointer-events-none absolute left-1/2 z-10 px-3.5 py-1.5 sm:px-4 sm:py-2 border-[3px] shadow-[0_4px_0_#070B11] text-center max-w-[92%] animate-pixel-banner ${
+                hud.activeBoss ? 'top-[62px] sm:top-[78px]' : 'top-2.5 sm:top-3'
+              } ${
                 actionBanner.tone === 'amber'
                   ? 'bg-[#2B1F06]/95 border-[#F5B700] text-amber-100'
                   : actionBanner.tone === 'sky'
@@ -2337,7 +2937,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                 return (
                   <div
                     key={`${core.id}_${idx}`}
-                    title={`${core.name} (${core.tierLabel}): ${core.description}`}
+                    title={`${core.name} (${core.tierLabel}): ${core.description} | ⚠ ${core.debuffTag}`}
                     className={`px-2 py-1 border-2 text-[11px] font-bold flex items-center gap-1.5 shadow-[0_2px_0_#070B11] ${tierStyle}`}
                   >
                     <Cpu className="w-3 h-3 shrink-0" />
@@ -2617,12 +3217,24 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           {/* Row 2: Live English Vocabulary Question */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[11px] sm:text-xs font-semibold text-blue-700">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-blue-700">
+                <span
+                  className={`px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-bold border whitespace-nowrap ${
+                    question.difficulty === 'hard'
+                      ? 'bg-[#FFE4E6] text-[#9F1239] border-[#FB7185]'
+                      : question.difficulty === 'tricky'
+                        ? 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]'
+                        : 'bg-[#E2E8F0] text-[#334155] border-[#94A3B8]'
+                  }`}
+                >
+                  {question.formatLabel}
+                  {question.goldMultiplier > 1 ? ` · x${question.goldMultiplier} Vàng` : ''}
+                </span>
                 <span>{question.topicName}</span>
-                <span className="mx-1 text-slate-400">·</span>
+                <span className="text-slate-400">·</span>
                 <span className="font-mono text-slate-600">({question.partOfSpeech})</span>
-                <span className="hidden sm:inline mx-1.5 text-slate-400">·</span>
-                <span className="hidden sm:inline text-slate-600">Chạm ô trống trên bản đồ để đặt trụ</span>
+                <span className="hidden md:inline text-slate-400">·</span>
+                <span className="hidden md:inline text-slate-600">Chạm ô trống trên bản đồ để đặt trụ</span>
               </div>
 
               {/* Quiz Direction Segmented Toggle */}
@@ -2785,7 +3397,10 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                           {core.name}
                         </h3>
                         <p className="text-xs font-mono font-bold text-emerald-300">
-                          {core.shortTag}
+                          + {core.shortTag}
+                        </p>
+                        <p className="text-xs font-mono font-bold text-rose-300 bg-[#3B0A16]/75 border border-rose-500/50 px-2 py-0.5">
+                          ⚠ {core.debuffTag}
                         </p>
                         <p className="text-xs text-slate-200 leading-relaxed">
                           {core.description}

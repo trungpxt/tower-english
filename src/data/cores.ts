@@ -8,10 +8,14 @@ export interface CoreEffects {
   quizResetsCooldown?: boolean; // Answering right instantly refreshes all tower cooldowns!
   castleHeal?: number;
   castleMaxHpBonus?: number;
+  castleMaxHpPenalty?: number; // Debuff: reduces max HP slightly on pick
   killHealEvery?: number; // Heal +1 HP every N enemy kills
-  costDiscount?: number;
+  costDiscount?: number; // Positive = cheaper, negative = price markup debuff
   streakBoostFireRate?: number; // Active when streak >= 4
   streakBoostQuizGold?: number; // Active when streak >= 4
+  wrongGoldPenalty?: number; // Debuff: lose gold when answering wrong
+  enemySpeedBonus?: number; // Debuff: enemies move faster
+  enemyHpBonus?: number; // Debuff: enemies spawn with extra HP
   // Special combat mechanics
   poisonDps?: number; // Deals poison damage over 3.5s
   armorShredBonus?: number; // Enemies hit take +X% damage from all sources for 3s
@@ -21,7 +25,7 @@ export interface CoreEffects {
   deathExplosionPct?: number; // Killed enemies explode for X% of their max HP in AoE
   knockbackChance?: number; // Chance on hit to push enemy backward along the path
   multishotBonus?: number; // Rapid & Frost turrets fire +1 split shot at a 2nd target
-  bossDamageBonus?: number; // Bonus damage against Bosses & Golems
+  bossDamageBonus?: number; // Bonus damage against Bosses & Armored
   burnBonusDps?: number; // Cannon & Flame apply/boost burning DoT
   cannonSplashMult?: number;
   chronoSpawnSlow?: number; // All spawning enemies permanently slowed & spawn with reduced HP
@@ -36,6 +40,7 @@ export interface CoreDefinition {
   tier: CoreTier;
   tierLabel: string;
   shortTag: string;
+  debuffTag: string;
   description: string;
   effects: CoreEffects;
 }
@@ -47,9 +52,12 @@ export interface ComputedCoreModifiers {
   quizGoldFlat: number;
   quizResetsCooldown: boolean;
   killHealEvery: number; // 0 = disabled, otherwise smallest threshold
-  costDiscount: number;
+  costDiscount: number; // Can be negative (price markup)
   streakBoostFireRate: number;
   streakBoostQuizGold: number;
+  wrongGoldPenalty: number;
+  enemySpeedBonus: number;
+  enemyHpBonus: number;
   poisonDps: number;
   armorShredBonus: number;
   chainLightningChance: number;
@@ -68,24 +76,26 @@ export interface ComputedCoreModifiers {
 }
 
 export const CORE_POOL: CoreDefinition[] = [
-  // --- LÕI BẠC (SILVER) — Hiệu ứng chiến thuật nền tảng ---
+  // --- LÕI BẠC (SILVER) — Hiệu ứng chiến thuật kèm đánh đổi nhẹ ---
   {
     id: 'core_data_poison',
     name: 'Lõi Độc Dữ Liệu',
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
-    shortTag: 'Nhiễm độc rút máu 3.5s',
-    description: 'Mọi đòn đánh gây độc dữ liệu rút 16 sát thương/giây trong 3.5 giây (cộng dồn làm mới).',
-    effects: { poisonDps: 16 },
+    shortTag: '+Nhiễm độc rút 15 ST/s (3.5s)',
+    debuffTag: '−8% tốc bắn toàn trụ',
+    description: 'Mọi đòn đánh gây độc dữ liệu rút 15 ST/giây trong 3.5s, nhưng giảm nhẹ 8% tốc độ bắn.',
+    effects: { poisonDps: 15, fireRateMult: -0.08 },
   },
   {
     id: 'core_armor_shred',
     name: 'Lõi Phá Giáp Suy Yếu',
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
-    shortTag: 'Quái trúng đòn nhận +25% ST',
-    description: 'Quái bị trúng đòn sẽ bị phá giáp, chịu thêm +25% sát thương từ mọi trụ trong 3 giây.',
-    effects: { armorShredBonus: 0.25 },
+    shortTag: '+Quái trúng đòn nhận +24% ST',
+    debuffTag: '−8% tầm bắn toàn trụ',
+    description: 'Quái bị trúng đòn bị phá giáp chịu thêm +24% sát thương trong 3s, đánh đổi −8% tầm ngắm.',
+    effects: { armorShredBonus: 0.24, rangeMult: -0.08 },
   },
   {
     id: 'core_scholar_pulse',
@@ -93,17 +103,19 @@ export const CORE_POOL: CoreDefinition[] = [
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
     shortTag: '+8g & Hồi chiêu bắn tức thì',
-    description: 'Mỗi câu tiếng Anh đúng thưởng thêm +8 Vàng và lập tức nạp đạn đầy cho mọi trụ bắn ngay!',
-    effects: { quizGoldFlat: 8, quizResetsCooldown: true },
+    debuffTag: 'Trả lời sai mất 12 Vàng',
+    description: 'Mỗi câu đúng thưởng thêm +8 Vàng và nạp đạn mọi trụ ngay, nhưng trả lời sai bị trừ 12 Vàng.',
+    effects: { quizGoldFlat: 8, quizResetsCooldown: true, wrongGoldPenalty: 12 },
   },
   {
     id: 'core_master_forger',
     name: 'Lõi Thợ Rèn Tiết Kiệm',
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
-    shortTag: 'Giảm 20% giá xây & nâng trụ',
-    description: 'Giảm 20% vàng khi xây trụ mới và nâng cấp tất cả các loại tháp pháo.',
-    effects: { costDiscount: 0.2 },
+    shortTag: '−20% giá xây & nâng trụ',
+    debuffTag: '−8% sát thương cơ bản',
+    description: 'Giảm 20% vàng khi xây và nâng cấp tất cả tháp pháo, nhưng giảm 8% sát thương cơ bản.',
+    effects: { costDiscount: 0.2, damageMult: -0.08 },
   },
   {
     id: 'core_radar_eye',
@@ -111,55 +123,61 @@ export const CORE_POOL: CoreDefinition[] = [
     tier: 'silver',
     tierLabel: 'Lõi Bạc',
     shortTag: '+18% Tầm bắn · +12% Tốc bắn',
-    description: 'Mở rộng +18% tầm ngắm và tăng +12% tốc độ bắn cho toàn bộ tháp pháo.',
-    effects: { rangeMult: 0.18, fireRateMult: 0.12 },
+    debuffTag: '+12% giá xây & nâng trụ',
+    description: 'Mở rộng +18% tầm ngắm và +12% tốc bắn, nhưng chi phí xây & nâng trụ tăng thêm 12%.',
+    effects: { rangeMult: 0.18, fireRateMult: 0.12, costDiscount: -0.12 },
   },
 
-  // --- LÕI VÀNG (GOLD) — Cơ chế biến đổi lối chơi ---
+  // --- LÕI VÀNG (GOLD) — Đột phá lối chơi kèm đánh đổi chiến thuật ---
   {
     id: 'core_chain_lightning',
     name: 'Lõi Sét Dây Chuyền',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: '32% phóng sét nhảy 2 quái',
-    description: 'Mọi đòn đánh có 32% phóng tia sét nhảy sang 2 quái gần nhất gây 55% sát thương.',
-    effects: { chainLightningChance: 0.32 },
+    shortTag: '+30% phóng sét nhảy 2 quái',
+    debuffTag: '−10% sát thương cơ bản',
+    description: 'Mọi đòn đánh có 30% phóng sét nhảy sang 2 quái gần nhất (55% ST), đánh đổi −10% sát thương gốc.',
+    effects: { chainLightningChance: 0.3, damageMult: -0.1 },
   },
   {
     id: 'core_deep_freeze',
     name: 'Lõi Đóng Băng Tuyệt Đối',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: '24% đóng băng đứng yên 1.3s',
-    description: 'Đòn đánh của Pháo Băng Giá có 24% đóng băng cứng quái tại chỗ trong 1.3 giây.',
-    effects: { freezeChance: 0.24 },
+    shortTag: '+24% đóng băng cứng 1.3s',
+    debuffTag: '+12% giá xây & nâng trụ',
+    description: 'Pháo Băng Giá có 24% đóng băng cứng quái 1.3s, nhưng toàn bộ giá xây & nâng trụ tăng 12%.',
+    effects: { freezeChance: 0.24, costDiscount: -0.12 },
   },
   {
     id: 'core_executioner',
     name: 'Lõi Tử Thần Kết Liễu',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: 'Kết liễu quái dưới 18% HP',
-    description: 'Quái còn dưới 18% máu (Trùm dưới 10% máu) bị kết liễu ngay lập tức khi dính đòn!',
-    effects: { executeThreshold: 0.18 },
+    shortTag: '+Kết liễu quái dưới 17% HP',
+    debuffTag: 'Quái vào sân +10% máu',
+    description: 'Kết liễu ngay quái dưới 17% máu (Trùm dưới 8%), nhưng mọi quái bước ra cổng có thêm +10% máu.',
+    effects: { executeThreshold: 0.17, enemyHpBonus: 0.1 },
   },
   {
     id: 'core_time_knockback',
     name: 'Lõi Sóng Đẩy Lùi',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: '15% đẩy lùi quái ngược đường',
-    description: 'Mọi phát bắn có 15% tạo sóng xung kích đẩy lùi quái ngược về phía Cổng Quái.',
-    effects: { knockbackChance: 0.15 },
+    shortTag: '+15% đẩy lùi quái ngược đường',
+    debuffTag: 'Quái chạy nhanh hơn +8%',
+    description: 'Mọi phát bắn có 15% đẩy lùi quái về phía Cổng, nhưng tốc độ di chuyển của quái tăng thêm 8%.',
+    effects: { knockbackChance: 0.15, enemySpeedBonus: 0.08 },
   },
   {
     id: 'core_napalm_burn',
     name: 'Lõi Hỏa Diệm Nổ Lan',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: 'Nổ rộng +25% & thiêu đốt',
-    description: 'Pháo Nổ & Phun Lửa tăng +25% vùng nổ và đốt thêm 14 sát thương lửa/giây trong 3.5 giây.',
-    effects: { cannonSplashMult: 0.25, burnBonusDps: 14 },
+    shortTag: '+25% vùng nổ & đốt 14 ST/s',
+    debuffTag: '−12% tốc bắn toàn trụ',
+    description: 'Pháo Nổ & Phun Lửa rộng hơn +25% và đốt thêm 14 ST/s trong 3.5s, nhưng giảm 12% tốc bắn toàn đội.',
+    effects: { cannonSplashMult: 0.25, burnBonusDps: 14, fireRateMult: -0.12 },
   },
   {
     id: 'core_bastion_leech',
@@ -167,55 +185,67 @@ export const CORE_POOL: CoreDefinition[] = [
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
     shortTag: '+2 HP tối đa · Diệt 22 quái hồi 1 HP',
-    description: 'Tăng +2 HP tối đa, hồi ngay +2 HP và cứ hạ 22 quái sẽ tự động hồi thêm +1 HP Thành Trì.',
-    effects: { castleMaxHpBonus: 2, castleHeal: 2, killHealEvery: 22 },
+    debuffTag: '−5 Vàng thưởng mỗi câu đúng',
+    description: 'Tăng +2 HP tối đa, hồi ngay +2 HP và diệt 22 quái hồi +1 HP, nhưng nhận ít hơn 5 Vàng/câu đúng.',
+    effects: { castleMaxHpBonus: 2, castleHeal: 2, killHealEvery: 22, quizGoldFlat: -5 },
   },
   {
     id: 'core_streak_overdrive',
     name: 'Lõi Chuỗi Tri Thức Quá Tải',
     tier: 'gold',
     tierLabel: 'Lõi Vàng',
-    shortTag: 'Chuỗi 4+: +32% Tốc bắn & +10g',
-    description: 'Khi đang giữ chuỗi trả lời đúng từ 4 trở lên: toàn trụ +32% tốc bắn và +10 Vàng mỗi câu!',
-    effects: { streakBoostFireRate: 0.32, streakBoostQuizGold: 10 },
+    shortTag: 'Chuỗi 4+: +30% Tốc bắn & +10g',
+    debuffTag: 'Trả lời sai mất 18 Vàng',
+    description: 'Giữ chuỗi 4+ tăng +30% tốc bắn & +10 Vàng mỗi câu, nhưng nếu trả lời sai lập tức mất 18 Vàng!',
+    effects: { streakBoostFireRate: 0.3, streakBoostQuizGold: 10, wrongGoldPenalty: 18 },
   },
 
-  // --- LÕI KIM CƯƠNG (PRISMATIC) — Đột phá chiến thuật cực mạnh ---
+  // --- LÕI KIM CƯƠNG (PRISMATIC) — Sức mạnh cực đại kèm cái giá rất rõ ---
   {
     id: 'core_cluster_detonation',
     name: 'Lõi Bom Chùm Phản Ứng',
     tier: 'prismatic',
     tierLabel: 'Lõi Kim Cương',
-    shortTag: 'Quái chết phát nổ 22% HP lan',
-    description: 'Mỗi khi quái bị tiêu diệt, nó phát nổ gây sát thương diện rộng bằng 22% máu tối đa của chính nó!',
-    effects: { deathExplosionPct: 0.22 },
+    shortTag: '+Quái chết nổ lan 22% HP',
+    debuffTag: 'Quái +14% máu · −1 HP Thành',
+    description: 'Quái chết phát nổ gây 22% máu tối đa diện rộng, nhưng quái vào sân trâu hơn +14% và giảm 1 HP tối đa Thành.',
+    effects: { deathExplosionPct: 0.22, enemyHpBonus: 0.14, castleMaxHpPenalty: 1 },
   },
   {
     id: 'core_multishot_split',
     name: 'Lõi Đa Xạ Phân Tách',
     tier: 'prismatic',
     tierLabel: 'Lõi Kim Cương',
-    shortTag: 'Liên Thanh & Băng bắn 2 mục tiêu',
-    description: 'Súng Liên Thanh và Pháo Băng Giá bắn thêm 1 tia đạn phụ vào mục tiêu thứ 2 (gây 65% sát thương).',
-    effects: { multishotBonus: 1 },
+    shortTag: '+Liên Thanh & Băng bắn 2 mục tiêu',
+    debuffTag: '−14% sát thương · +12% giá trụ',
+    description: 'Súng Liên Thanh & Pháo Băng bắn thêm 1 đạn phụ (65% ST), nhưng giảm 14% sát thương gốc & đắt hơn 12%.',
+    effects: { multishotBonus: 1, damageMult: -0.14, costDiscount: -0.12 },
   },
   {
     id: 'core_chrono_domain',
     name: 'Lõi Lãnh Địa Thời Gian',
     tier: 'prismatic',
     tierLabel: 'Lõi Kim Cương',
-    shortTag: 'Quái ra cổng -15% tốc & -12% HP',
-    description: 'Lãnh địa bóp méo thời gian: mọi quái vừa xuất hiện bị giảm vĩnh viễn 15% tốc độ và mất 12% máu.',
-    effects: { chronoSpawnSlow: 0.15, chronoSpawnHpCut: 0.12 },
+    shortTag: '+Quái ra cổng −14% tốc & −11% HP',
+    debuffTag: '−12% tầm bắn · −6 Vàng/câu đúng',
+    description: 'Làm yếu quái ngay tại cổng (−14% tốc & −11% HP), nhưng thu hẹp −12% tầm bắn & −6 Vàng mỗi câu đúng.',
+    effects: { chronoSpawnSlow: 0.14, chronoSpawnHpCut: 0.11, rangeMult: -0.12, quizGoldFlat: -6 },
   },
   {
     id: 'core_boss_breaker',
     name: 'Lõi Hủy Diệt Cự Thú',
     tier: 'prismatic',
     tierLabel: 'Lõi Kim Cương',
-    shortTag: '+40% ST lên Trùm/Golem · 22% Chí mạng',
-    description: 'Toàn trụ gây +40% sát thương lên Trùm & Golem, đồng thời có 22% bắn chí mạng 1.85x sát thương.',
-    effects: { bossDamageBonus: 0.4, globalCritChance: 0.22, globalCritMult: 1.85 },
+    shortTag: '+38% ST lên Trùm/Giáp · 20% Chí mạng',
+    debuffTag: '−12% tốc bắn · Quái nhanh +10%',
+    description: 'Chuyên trị Trùm & Giáp (+38% ST, 20% chí mạng 1.8x), nhưng toàn trụ bắn chậm −12% & quái chạy nhanh +10%.',
+    effects: {
+      bossDamageBonus: 0.38,
+      globalCritChance: 0.2,
+      globalCritMult: 1.8,
+      fireRateMult: -0.12,
+      enemySpeedBonus: 0.1,
+    },
   },
 ];
 
@@ -240,6 +270,9 @@ export function computeCoreModifiers(activeCores: CoreDefinition[]): ComputedCor
     costDiscount: 0,
     streakBoostFireRate: 0,
     streakBoostQuizGold: 0,
+    wrongGoldPenalty: 0,
+    enemySpeedBonus: 0,
+    enemyHpBonus: 0,
     poisonDps: 0,
     armorShredBonus: 0,
     chainLightningChance: 0,
@@ -259,18 +292,23 @@ export function computeCoreModifiers(activeCores: CoreDefinition[]): ComputedCor
 
   for (const core of activeCores) {
     const e = core.effects;
-    if (e.damageMult) result.damageMult += e.damageMult;
-    if (e.fireRateMult) result.fireRateMult += e.fireRateMult;
-    if (e.rangeMult) result.rangeMult += e.rangeMult;
+    if (e.damageMult) result.damageMult = Math.max(0.55, result.damageMult + e.damageMult);
+    if (e.fireRateMult) result.fireRateMult = Math.max(0.55, result.fireRateMult + e.fireRateMult);
+    if (e.rangeMult) result.rangeMult = Math.max(0.65, result.rangeMult + e.rangeMult);
     if (e.quizGoldFlat) result.quizGoldFlat += e.quizGoldFlat;
     if (e.quizResetsCooldown) result.quizResetsCooldown = true;
     if (e.killHealEvery) {
       result.killHealEvery =
         result.killHealEvery === 0 ? e.killHealEvery : Math.min(result.killHealEvery, e.killHealEvery);
     }
-    if (e.costDiscount) result.costDiscount = Math.min(0.45, result.costDiscount + e.costDiscount);
+    if (e.costDiscount) {
+      result.costDiscount = Math.max(-0.45, Math.min(0.45, result.costDiscount + e.costDiscount));
+    }
     if (e.streakBoostFireRate) result.streakBoostFireRate += e.streakBoostFireRate;
     if (e.streakBoostQuizGold) result.streakBoostQuizGold += e.streakBoostQuizGold;
+    if (e.wrongGoldPenalty) result.wrongGoldPenalty += e.wrongGoldPenalty;
+    if (e.enemySpeedBonus) result.enemySpeedBonus += e.enemySpeedBonus;
+    if (e.enemyHpBonus) result.enemyHpBonus += e.enemyHpBonus;
     if (e.poisonDps) result.poisonDps += e.poisonDps;
     if (e.armorShredBonus) result.armorShredBonus += e.armorShredBonus;
     if (e.chainLightningChance) {
@@ -278,7 +316,7 @@ export function computeCoreModifiers(activeCores: CoreDefinition[]): ComputedCor
     }
     if (e.freezeChance) result.freezeChance = Math.min(0.65, result.freezeChance + e.freezeChance);
     if (e.executeThreshold) {
-      result.executeThreshold = Math.min(0.3, Math.max(result.executeThreshold, e.executeThreshold));
+      result.executeThreshold = Math.min(0.28, Math.max(result.executeThreshold, e.executeThreshold));
     }
     if (e.deathExplosionPct) result.deathExplosionPct += e.deathExplosionPct;
     if (e.knockbackChance) result.knockbackChance = Math.min(0.4, result.knockbackChance + e.knockbackChance);
@@ -286,8 +324,8 @@ export function computeCoreModifiers(activeCores: CoreDefinition[]): ComputedCor
     if (e.bossDamageBonus) result.bossDamageBonus += e.bossDamageBonus;
     if (e.burnBonusDps) result.burnBonusDps += e.burnBonusDps;
     if (e.cannonSplashMult) result.cannonSplashMult += e.cannonSplashMult;
-    if (e.chronoSpawnSlow) result.chronoSpawnSlow = Math.min(0.35, result.chronoSpawnSlow + e.chronoSpawnSlow);
-    if (e.chronoSpawnHpCut) result.chronoSpawnHpCut = Math.min(0.25, result.chronoSpawnHpCut + e.chronoSpawnHpCut);
+    if (e.chronoSpawnSlow) result.chronoSpawnSlow = Math.min(0.32, result.chronoSpawnSlow + e.chronoSpawnSlow);
+    if (e.chronoSpawnHpCut) result.chronoSpawnHpCut = Math.min(0.24, result.chronoSpawnHpCut + e.chronoSpawnHpCut);
     if (e.globalCritChance) result.globalCritChance = Math.min(0.75, result.globalCritChance + e.globalCritChance);
     if (e.globalCritMult) result.globalCritMult = Math.max(result.globalCritMult, e.globalCritMult);
   }

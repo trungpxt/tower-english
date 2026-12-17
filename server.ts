@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -335,8 +336,8 @@ async function startServer(): Promise<void> {
     const goldEarned = Math.max(0, Math.min(500000, Math.floor(Number(req.body?.goldEarned) || 0)));
     const wordResults = Array.isArray(req.body?.wordResults) ? req.body.wordResults : [];
 
-    if (!Number.isInteger(stageId) || stageId < 1 || stageId > 10) {
-      res.status(400).json({ error: 'Mã màn chơi không hợp lệ (1-10).' });
+    if (!Number.isInteger(stageId) || stageId < 1 || stageId > 15) {
+      res.status(400).json({ error: 'Mã màn chơi không hợp lệ (1-15).' });
       return;
     }
 
@@ -361,7 +362,7 @@ async function startServer(): Promise<void> {
       lastPlayedAt: now,
     };
 
-    if (cleared && stageId < 10 && player.unlockedStage <= stageId) {
+    if (cleared && stageId < 15 && player.unlockedStage <= stageId) {
       player.unlockedStage = stageId + 1;
     }
 
@@ -497,11 +498,17 @@ async function startServer(): Promise<void> {
     res.json({ words: vocabDb.words });
   });
 
+  const httpServer = http.createServer(app);
+
   // Mount Vite middleware in development, or serve static dist/ in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -513,7 +520,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Pixel Bastion server running on http://0.0.0.0:${PORT}`);
   });
 }

@@ -37,10 +37,10 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
             CHIẾN BINH: {player.displayName} · @{player.username}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-white mt-1">
-            Chiến Dịch Thủ Thành — 10 Màn Demo
+            Chiến Dịch Thủ Thành — 15 Màn Chiến Thuật
           </h1>
           <p className="text-sm text-slate-300 mt-1">
-            Màn 1–5 luyện Unit 7 (Mass Media) · Màn 6–9 luyện AI & Technology · Màn 10 tổng hợp toàn bộ từ vựng.
+            Màn 1–5 luyện Unit 7 · Màn 6–9 luyện AI & Tech · Màn 10–15 tổng hợp thử thách cao với 15 Trùm LoL & Valorant!
           </p>
         </div>
 
@@ -48,7 +48,9 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
           <div className="flex items-center gap-5 text-sm font-mono tabular-nums">
             <div>
               <div className="text-xs text-slate-400 font-sans">Tổng sao</div>
-              <div className="text-lg font-bold text-[#F5B700]">{player.totalStars}/30 ★</div>
+              <div className="text-lg font-bold text-[#F5B700]">
+                {player.totalStars}/{STAGES.length * 3} ★
+              </div>
             </div>
             <div className="h-8 w-px bg-slate-700" />
             <div>
@@ -73,7 +75,7 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
               }`}
             >
               {demoUnlockAll ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-              {demoUnlockAll ? 'Đã mở 10 màn Demo' : 'Mở khóa thử 10 màn'}
+              {demoUnlockAll ? 'Đã mở 15 màn' : 'Mở khóa thử 15 màn'}
             </button>
 
             <button
@@ -88,7 +90,7 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
         </div>
       </section>
 
-      {/* 10-Stage Pixel Campaign Grid — 1 col phone, 2 col wide phone, 3 col iPad, 5 col desktop */}
+      {/* 15-Stage Pixel Campaign Grid — 1 col phone, 2 col wide phone, 3 col iPad, 5 col desktop */}
       <section className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
         {STAGES.map((stage) => {
           const record = player.stages[String(stage.id)];
@@ -153,7 +155,12 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
                   <p className="text-xs text-sky-300 mt-1">
                     {stage.topicLabel} · {stage.waves.length} đợt
                   </p>
-                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                  {stage.bossName && (
+                    <p className="text-[11px] font-mono font-bold text-rose-400 mt-1">
+                      TRÙM: {stage.bossName}
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                     {stage.subtitle}
                   </p>
                 </div>

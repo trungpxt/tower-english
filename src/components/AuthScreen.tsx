@@ -167,7 +167,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 <div>
                   <h2 className="text-sm font-bold text-white">Lưu file JSON</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Tự động lưu tiến độ 10 màn, sao & từ vựng trên máy chủ Node.js.
+                    Tự động lưu tiến độ 15 màn, sao & từ vựng trên máy chủ Node.js.
                   </p>
                 </div>
               </div>
@@ -326,7 +326,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-700/70 text-xs text-slate-400 leading-relaxed">
-              Mọi điểm số, số sao 10 màn chơi và lịch sử luyện từ vựng của bạn được lưu trực tiếp
+              Mọi điểm số, số sao 15 màn chơi và lịch sử luyện từ vựng của bạn được lưu trực tiếp
               vào tệp <span className="font-mono text-slate-200">data/players.json</span> trên máy
               chủ Node.js và có thể tải về bất cứ lúc nào.
             </div>

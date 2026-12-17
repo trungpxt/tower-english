@@ -88,7 +88,22 @@ export type EnemyType =
   | 'glitch_phantom'
   | 'overclock_carrier'
   | 'media_boss'
-  | 'ai_overlord';
+  | 'ai_overlord'
+  | 'boss_garen'
+  | 'boss_jett'
+  | 'boss_yasuo'
+  | 'boss_omen'
+  | 'boss_zed'
+  | 'boss_sage'
+  | 'boss_mordekaiser'
+  | 'boss_reyna'
+  | 'boss_darius'
+  | 'boss_phoenix'
+  | 'boss_ekko'
+  | 'boss_chamber'
+  | 'boss_aatrox'
+  | 'boss_neon'
+  | 'boss_viego';
 
 export interface WaveGroup {
   enemyType: EnemyType;
@@ -115,7 +130,12 @@ export type BiomeType =
   | 'dataplain'
   | 'vrcity'
   | 'foundry'
-  | 'citadel';
+  | 'citadel'
+  | 'shadow_shrine'
+  | 'frost_spire'
+  | 'crimson_rift'
+  | 'neon_grid'
+  | 'ruined_throne';
 
 export interface GridPoint {
   x: number; // 0..19 tile coords
@@ -126,12 +146,13 @@ export interface StageConfig {
   id: number;
   name: string;
   subtitle: string;
+  bossName?: string;
   biome: BiomeType;
   topicFilter: 'unit7_mass_media' | 'ai_technology' | 'mixed';
   topicLabel: string;
   startingGold: number;
   castleHp: number;
-  difficulty: 'Dễ' | 'Trung bình' | 'Khó' | 'Trùm';
+  difficulty: 'Dễ' | 'Trung bình' | 'Khó' | 'Cực khó' | 'Trùm';
   path: GridPoint[]; // tile coordinates for the road
   towerPads: GridPoint[]; // tile coordinates for tower placement
   waves: StageWave[];
