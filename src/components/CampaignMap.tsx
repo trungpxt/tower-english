@@ -62,11 +62,11 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={onToggleDemoUnlock}
-              className={`px-3.5 py-2 text-xs font-bold pixel-btn flex items-center gap-1.5 whitespace-nowrap ${
+              className={`min-h-[38px] px-3.5 py-2 text-xs font-bold pixel-btn flex items-center gap-1.5 whitespace-nowrap ${
                 demoUnlockAll
                   ? 'bg-[#F5B700] text-[#0F1722]'
                   : 'bg-[#253549] text-slate-100'
@@ -79,7 +79,7 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
             <button
               type="button"
               onClick={onDownloadJson}
-              className="px-3.5 py-2 text-xs font-bold bg-[#1E3A5F] text-sky-100 pixel-btn flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[38px] px-3.5 py-2 text-xs font-bold bg-[#1E3A5F] text-sky-100 pixel-btn flex items-center gap-1.5 whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               Tải File JSON
@@ -88,8 +88,8 @@ export const CampaignMap: React.FC<CampaignMapProps> = ({
         </div>
       </section>
 
-      {/* 10-Stage Pixel Campaign Grid */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      {/* 10-Stage Pixel Campaign Grid — 1 col phone, 2 col wide phone, 3 col iPad, 5 col desktop */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
         {STAGES.map((stage) => {
           const record = player.stages[String(stage.id)];
           const isUnlocked = demoUnlockAll || stage.id <= player.unlockedStage;

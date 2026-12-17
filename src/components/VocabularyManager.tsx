@@ -109,7 +109,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm từ tiếng Anh hoặc nghĩa..."
-              className="w-full bg-[#0F1722] text-sm text-white pl-9 pr-3 py-2 pixel-input"
+              className="w-full bg-[#0F1722] text-base sm:text-sm text-white pl-9 pr-3 py-2 pixel-input"
             />
           </div>
         </div>
@@ -151,7 +151,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
           <table className="w-full text-left border-collapse text-sm">
             <thead className="bg-[#0F1722] text-xs text-slate-400 sticky top-0">
               <tr>
-                <th className="py-2.5 px-3 font-semibold">#</th>
+                <th className="hidden sm:table-cell py-2.5 px-3 font-semibold">#</th>
                 <th className="py-2.5 px-3 font-semibold">Từ tiếng Anh</th>
                 <th className="py-2.5 px-3 font-semibold">Loại</th>
                 <th className="py-2.5 px-3 font-semibold">Nghĩa tiếng Việt</th>
@@ -165,7 +165,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
                 const canDelete = Boolean(w.isCustom && w.addedBy === player.id);
                 return (
                   <tr key={w.id} className="hover:bg-[#1E2E42]/60">
-                    <td className="py-2.5 px-3 font-mono text-xs text-slate-500 tabular-nums">
+                    <td className="hidden sm:table-cell py-2.5 px-3 font-mono text-xs text-slate-500 tabular-nums">
                       {idx + 1}
                     </td>
                     <td className="py-2.5 px-3 font-bold text-white">
@@ -228,7 +228,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
               id="v-topic"
               value={topicId}
               onChange={(e) => setTopicId(e.target.value)}
-              className="w-full bg-[#0F1722] text-white px-3 py-2 text-sm pixel-input"
+              className="w-full bg-[#0F1722] text-white px-3 py-2 text-base sm:text-sm pixel-input"
             >
               <option value="unit7_mass_media">Unit 7: The World of Mass Media</option>
               <option value="ai_technology">AI & Technology</option>
@@ -248,7 +248,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
                 placeholder="vd: Unit 8: Wildlife Conservation"
                 value={customTopicName}
                 onChange={(e) => setCustomTopicName(e.target.value)}
-                className="w-full bg-[#0F1722] text-white px-3 py-2 text-sm pixel-input"
+                className="w-full bg-[#0F1722] text-white px-3 py-2 text-base sm:text-sm pixel-input"
               />
             </div>
           )}
@@ -264,7 +264,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
               placeholder="vd: Algorithm"
               value={english}
               onChange={(e) => setEnglish(e.target.value)}
-              className="w-full bg-[#0F1722] text-white px-3 py-2 text-sm pixel-input"
+              className="w-full bg-[#0F1722] text-white px-3 py-2 text-base sm:text-sm pixel-input"
             />
           </div>
 
@@ -276,7 +276,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
               id="v-pos"
               value={partOfSpeech}
               onChange={(e) => setPartOfSpeech(e.target.value)}
-              className="w-full bg-[#0F1722] text-white px-3 py-2 text-sm pixel-input"
+              className="w-full bg-[#0F1722] text-white px-3 py-2 text-base sm:text-sm pixel-input"
             >
               <option value="n">n (Danh từ)</option>
               <option value="v">v (Động từ)</option>
@@ -297,7 +297,7 @@ export const VocabularyManager: React.FC<VocabularyManagerProps> = ({
               placeholder="vd: thuật toán"
               value={meaning}
               onChange={(e) => setMeaning(e.target.value)}
-              className="w-full bg-[#0F1722] text-white px-3 py-2 text-sm pixel-input"
+              className="w-full bg-[#0F1722] text-white px-3 py-2 text-base sm:text-sm pixel-input"
             />
           </div>
 

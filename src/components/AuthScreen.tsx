@@ -128,8 +128,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 Pixel Bastion: Thủ Thành Tiếng Anh
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed mb-6">
-                Trả lời câu hỏi từ vựng tiếng Anh để kiếm vàng, xây dựng và nâng cấp 4 loại trụ súng
-                pixel art bảo vệ thành trì qua 10 bản đồ chiến dịch.
+                Trả lời câu hỏi từ vựng tiếng Anh để kiếm vàng, xây dựng và nâng cấp 6 loại trụ súng
+                pixel art cùng hệ thống Chọn Lõi đặc biệt bảo vệ thành trì qua 10 bản đồ chiến dịch.
               </p>
 
               {/* Live Pixel Canvas Showcase */}
@@ -236,7 +236,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     placeholder="vd: chienbinh_01"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-sm pixel-input"
+                    className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-base sm:text-sm pixel-input"
                   />
                   {mode === 'register' && (
                     <p className="text-xs text-slate-400 mt-1">
@@ -259,7 +259,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                       placeholder="vd: Nguyễn Minh Anh"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-sm pixel-input"
+                      className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-base sm:text-sm pixel-input"
                     />
                   </div>
                 )}
@@ -278,7 +278,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     placeholder="Tối thiểu 6 ký tự"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-sm pixel-input"
+                    className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-base sm:text-sm pixel-input"
                   />
                 </div>
 
@@ -297,7 +297,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                       placeholder="Nhập lại mật khẩu"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-sm pixel-input"
+                      className="w-full bg-[#0F1722] text-white px-3.5 py-2.5 text-base sm:text-sm pixel-input"
                     />
                   </div>
                 )}

@@ -1318,21 +1318,22 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [stage, coreDraftWaves, startNextWave, spawnFloatingText, spawnParticles, syncHudFromEngine]);
 
-  // Canvas pointer helpers
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Unified Mouse + Touch Canvas Pointer Helpers
+  const getCanvasCoords = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     const scaleX = CANVAS_WIDTH / rect.width;
     const scaleY = CANVAS_HEIGHT / rect.height;
     return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
     };
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const { x, y } = getCanvasCoords(e);
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') return;
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
     let foundPad: number | null = null;
     stage.towerPads.forEach((pad, idx) => {
       const cx = pad.x * TILE_SIZE + TILE_SIZE / 2;
@@ -1346,26 +1347,43 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
     }
   };
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const st = engineRef.current;
-    if (st.status !== 'PLAYING') return;
-    const { x, y } = getCanvasCoords(e);
+    if (st.status !== 'PLAYING' || pendingCoreChoices) return;
 
-    // 1. Check click on an existing tower
-    const clickedTower = st.towers.find(
-      (t) => Math.abs(t.x - x) <= 22 && Math.abs(t.y - y) <= 22
-    );
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+    const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+    // Forgiving touch radius on phones & iPads so tapping pads/towers feels effortless
+    const towerHitRadius = isTouch ? 36 : 24;
+    const padHitRadius = isTouch ? 38 : 26;
+
+    // 1. Find closest existing tower within hit radius
+    let clickedTower: TowerInstance | null = null;
+    let bestTowerDist = towerHitRadius;
+    for (const t of st.towers) {
+      const d = Math.hypot(t.x - x, t.y - y);
+      if (d <= bestTowerDist) {
+        bestTowerDist = d;
+        clickedTower = t;
+      }
+    }
     if (clickedTower) {
-      setSelectedTowerId((prev) => (prev === clickedTower.id ? null : clickedTower.id));
+      setSelectedTowerId((prev) => (prev === clickedTower!.id ? null : clickedTower!.id));
       return;
     }
 
-    // 2. Check click on an empty tower pad
+    // 2. Find closest empty tower pad within hit radius
+    const occupiedPads = new Set(st.towers.map((t) => t.padIndex));
     let clickedPadIdx = -1;
+    let bestPadDist = padHitRadius;
     stage.towerPads.forEach((pad, idx) => {
+      if (occupiedPads.has(idx)) return;
       const cx = pad.x * TILE_SIZE + TILE_SIZE / 2;
       const cy = pad.y * TILE_SIZE + TILE_SIZE / 2;
-      if (Math.abs(x - cx) <= 24 && Math.abs(y - cy) <= 24) {
+      const d = Math.hypot(cx - x, cy - y);
+      if (d <= bestPadDist) {
+        bestPadDist = d;
         clickedPadIdx = idx;
       }
     });
@@ -1656,71 +1674,72 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
       : 0;
 
   return (
-    <div className="min-h-screen pixel-grid-bg flex flex-col px-3 py-3 sm:px-5 sm:py-4">
-      <div className="mx-auto w-full max-w-[1160px] flex flex-col gap-3">
-        {/* Top Pixel HUD Bar — fixed height slot prevents layout shift when wave starts/ends */}
-        <header className="bg-[#15202E] pixel-panel px-3.5 py-2 min-h-[56px] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen pixel-grid-bg flex flex-col px-2 py-2 sm:px-4 sm:py-3.5 pb-safe">
+      <div className="mx-auto w-full max-w-[1160px] flex flex-col gap-2.5 sm:gap-3">
+        {/* Top Pixel HUD Bar — responsive 2-row on phones, single-row on iPad/desktop, fixed wave width */}
+        <header className="bg-[#15202E] pixel-panel px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={onExit}
-              className="px-3 py-1.5 text-xs font-bold bg-[#253549] text-white pixel-btn flex items-center gap-1.5 whitespace-nowrap"
+              className="px-2.5 sm:px-3 min-h-[36px] text-xs font-bold bg-[#253549] text-white pixel-btn flex items-center gap-1 whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Bản đồ
+              <span className="hidden xs:inline sm:inline">Bản đồ</span>
             </button>
 
-            <div className="hidden sm:block text-sm font-bold text-white whitespace-nowrap">
+            <div className="hidden md:block text-sm font-bold text-white whitespace-nowrap">
               Màn {stage.id}: {stage.name}
             </div>
 
-            <div className="h-5 w-px bg-slate-700 hidden sm:block" />
+            <div className="h-5 w-px bg-slate-700 hidden md:block" />
 
-            <div className="flex items-center gap-2 font-mono text-xs tabular-nums whitespace-nowrap">
-              <span className="text-slate-300 w-[68px]">
+            <div className="flex items-center gap-1.5 sm:gap-2 font-mono text-xs tabular-nums whitespace-nowrap">
+              <span className="text-slate-300 w-[56px] sm:w-[68px]">
                 Đợt <strong className="text-white">{hud.waveNumber}/{hud.totalWaves}</strong>
               </span>
               {!hud.waveActive && hud.status === 'PLAYING' ? (
                 <button
                   type="button"
                   onClick={() => startNextWave(true)}
-                  className="w-[196px] h-8 px-2 text-xs font-sans font-bold bg-[#F97316] text-white pixel-btn whitespace-nowrap text-center"
+                  className="w-[152px] sm:w-[196px] h-9 sm:h-8 px-1.5 sm:px-2 text-[11px] sm:text-xs font-sans font-bold bg-[#F97316] text-white pixel-btn whitespace-nowrap text-center"
                 >
-                  Gọi đợt ngay ({hud.prepTimer}s) +15g
+                  Gọi ngay ({hud.prepTimer}s) +15g
                 </button>
               ) : (
-                <span className="w-[196px] h-8 inline-flex items-center justify-center px-2 text-xs font-sans font-semibold text-amber-300 bg-[#0F1722] border-2 border-[#25354A] whitespace-nowrap">
+                <span className="w-[152px] sm:w-[196px] h-9 sm:h-8 inline-flex items-center justify-center px-1.5 sm:px-2 text-[11px] sm:text-xs font-sans font-semibold text-amber-300 bg-[#0F1722] border-2 border-[#25354A] whitespace-nowrap">
                   {hud.status === 'PLAYING' ? 'Đang giao tranh...' : 'Đã kết thúc'}
                 </span>
               )}
             </div>
           </div>
 
-          {/* Center Core Resource Meters (Gold moved to bottom dock for easy management) */}
-          <div className="flex items-center gap-4 sm:gap-5 font-mono text-xs sm:text-sm tabular-nums">
-            <div className="flex items-center gap-1.5 text-emerald-400 font-bold whitespace-nowrap">
+          {/* Center Core Resource Meters */}
+          <div className="flex items-center gap-3 sm:gap-5 font-mono text-xs sm:text-sm tabular-nums">
+            <div className="flex items-center gap-1 text-emerald-400 font-bold whitespace-nowrap">
               <Heart className="w-4 h-4 fill-emerald-400 text-emerald-400" />
               <span>{hud.hp}/{hud.maxHp}</span>
             </div>
 
-            <div className="flex items-center gap-1.5 text-sky-300 font-bold whitespace-nowrap">
+            <div className="flex items-center gap-1 text-sky-300 font-bold whitespace-nowrap">
               <Trophy className="w-4 h-4" />
-              <span>{hud.score} điểm</span>
+              <span>{hud.score}</span>
+              <span className="hidden sm:inline">điểm</span>
             </div>
 
-            <div className="hidden sm:flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
+            <div className="hidden lg:flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
               <Shield className="w-4 h-4 text-slate-400" />
               <span>{hud.towerCount} tháp</span>
             </div>
           </div>
 
-          {/* Right Game Utility Controls */}
+          {/* Right Game Utility Controls (comfortable touch targets) */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setGameSpeed((s) => (s === 1 ? 2 : 1))}
               title="Tốc độ game"
-              className={`px-2.5 py-1.5 text-xs font-mono font-bold pixel-btn flex items-center gap-1 whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 text-xs font-mono font-bold pixel-btn flex items-center gap-1 whitespace-nowrap ${
                 gameSpeed === 2 ? 'bg-[#F5B700] text-[#0F1722]' : 'bg-[#253549] text-white'
               }`}
             >
@@ -1732,7 +1751,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               type="button"
               onClick={toggleSound}
               title={soundOn ? 'Tắt âm thanh' : 'Bật âm thanh'}
-              className="p-1.5 bg-[#253549] text-white pixel-btn"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center bg-[#253549] text-white pixel-btn"
             >
               {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
             </button>
@@ -1741,7 +1760,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               type="button"
               onClick={() => setIsPaused((p) => !p)}
               title={isPaused ? 'Tiếp tục (Space)' : 'Tạm dừng (Space)'}
-              className={`p-1.5 pixel-btn ${
+              className={`min-h-[36px] min-w-[36px] flex items-center justify-center pixel-btn ${
                 isPaused ? 'bg-[#22C55E] text-[#07140C]' : 'bg-[#253549] text-white'
               }`}
             >
@@ -1752,7 +1771,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               type="button"
               onClick={handleRestart}
               title="Chơi lại màn này"
-              className="p-1.5 bg-[#253549] text-white pixel-btn"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center bg-[#253549] text-white pixel-btn"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -1765,15 +1784,15 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             ref={canvasRef}
             width={CANVAS_WIDTH}
             height={CANVAS_HEIGHT}
-            onMouseMove={handleCanvasMouseMove}
-            onMouseLeave={() => setHoveredPadIndex(null)}
-            onClick={handleCanvasClick}
-            className="w-full h-auto block cursor-crosshair select-none"
+            onPointerMove={handleCanvasPointerMove}
+            onPointerLeave={() => setHoveredPadIndex(null)}
+            onPointerDown={handleCanvasPointerDown}
+            className="w-full h-auto block cursor-crosshair select-none touch-manipulation"
           />
 
-          {/* Active Cores Compact Strip (bottom-left of canvas, zero layout shift) */}
+          {/* Desktop & iPad Landscape Inline Overlays (hidden on phones so map stays 100% visible) */}
           {activeCores.length > 0 && hud.status === 'PLAYING' && !pendingCoreChoices && (
-            <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[46%]">
+            <div className="hidden md:flex absolute bottom-3 left-3 flex-wrap items-center gap-1.5 max-w-[46%]">
               {activeCores.map((core, idx) => {
                 const tierStyle =
                   core.tier === 'prismatic'
@@ -1795,9 +1814,8 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
             </div>
           )}
 
-          {/* Selected Tower Inline Upgrade/Sell Bar */}
           {selectedTower && hud.status === 'PLAYING' && !pendingCoreChoices && (
-            <div className="absolute bottom-3 right-3 bg-[#15202E]/95 pixel-panel px-3.5 py-2.5 flex flex-wrap items-center gap-3">
+            <div className="hidden md:flex absolute bottom-3 right-3 bg-[#15202E]/95 pixel-panel px-3.5 py-2.5 flex-wrap items-center gap-3">
               <div>
                 <div className="text-xs font-bold text-white">
                   {TOWER_DEFINITIONS[selectedTower.type].name} · Lv.{selectedTower.level}
@@ -1852,241 +1870,122 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               </button>
             </div>
           )}
-
-          {/* Core / Augment Selection Overlay (3 Drafts per Stage + Individual Per-Slot Reroll) */}
-          {pendingCoreChoices && hud.status === 'PLAYING' && (
-            <div className="absolute inset-0 bg-[#070B11]/88 flex items-center justify-center p-4 z-20">
-              <div className="bg-[#15202E] pixel-panel p-5 sm:p-6 max-w-3xl w-full space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-mono font-bold text-[#38BDF8] tracking-wider">
-                      CHỌN LÕI CÔNG NGHỆ ({currentDraftNumber}/3) · HOÀN THÀNH ĐỢT{' '}
-                      {engineRef.current.waveIndex + 1}
-                    </p>
-                    <h2 className="text-lg sm:text-xl font-bold text-white mt-0.5">
-                      Chọn 1 trong 3 Lõi hiệu ứng đặc biệt · Mỗi ô có 1 lượt đổi riêng
-                    </h2>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  {pendingCoreChoices.map((core, idx) => {
-                    const canRerollThisSlot = slotRerolls[idx];
-                    const cardStyle =
-                      core.tier === 'prismatic'
-                        ? 'border-[#38BDF8] bg-[#0E2438] shadow-[0_0_14px_rgba(56,189,248,0.28)]'
-                        : core.tier === 'gold'
-                          ? 'border-[#F5B700] bg-[#261D0A] shadow-[0_0_12px_rgba(245,183,0,0.22)]'
-                          : 'border-slate-400 bg-[#1B2838]';
-                    const tierTextColor =
-                      core.tier === 'prismatic'
-                        ? 'text-[#38BDF8]'
-                        : core.tier === 'gold'
-                          ? 'text-[#F5B700]'
-                          : 'text-slate-300';
-                    const btnColor =
-                      core.tier === 'prismatic'
-                        ? 'bg-[#38BDF8] text-[#082032]'
-                        : core.tier === 'gold'
-                          ? 'bg-[#F5B700] text-[#0F1722]'
-                          : 'bg-[#22C55E] text-[#052E16]';
-
-                    return (
-                      <div
-                        key={`${idx}_${core.id}`}
-                        className={`border-[3px] p-4 flex flex-col justify-between gap-3 transition-colors ${cardStyle}`}
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className={`text-xs font-mono font-bold ${tierTextColor}`}>
-                              {core.tierLabel}
-                            </span>
-                            <Cpu className={`w-4 h-4 ${tierTextColor}`} />
-                          </div>
-                          <h3 className="text-base font-bold text-white leading-snug">
-                            {core.name}
-                          </h3>
-                          <p className="text-xs font-mono font-bold text-emerald-300">
-                            {core.shortTag}
-                          </p>
-                          <p className="text-xs text-slate-200 leading-relaxed">
-                            {core.description}
-                          </p>
-                        </div>
-
-                        <div className="space-y-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handlePickCore(core)}
-                            className={`w-full py-2 px-3 text-xs font-bold pixel-btn whitespace-nowrap ${btnColor}`}
-                          >
-                            Chọn Lõi Này
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={!canRerollThisSlot}
-                            onClick={() => handleRerollSlot(idx)}
-                            className={`w-full py-1.5 px-2.5 text-[11px] font-bold border-2 flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                              canRerollThisSlot
-                                ? 'bg-[#253549] hover:bg-[#314660] text-slate-100 border-[#090F17] cursor-pointer'
-                                : 'bg-[#121A26] text-slate-500 border-[#1E293B] cursor-not-allowed'
-                            }`}
-                          >
-                            <RefreshCw className="w-3 h-3" />
-                            {canRerollThisSlot ? 'Đổi riêng lõi này (1)' : 'Đã dùng lượt đổi'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Pause Overlay */}
-          {isPaused && hud.status === 'PLAYING' && !pendingCoreChoices && (
-            <div className="absolute inset-0 bg-[#070B11]/75 flex items-center justify-center p-4">
-              <div className="bg-[#162231] pixel-panel p-6 text-center max-w-sm w-full space-y-4">
-                <h2 className="text-2xl font-bold text-white">Đang Tạm Dừng</h2>
-                <p className="text-sm text-slate-300">
-                  Màn {stage.id}: {stage.name} · Đợt {hud.waveNumber}/{hud.totalWaves}
-                </p>
-                <div className="flex items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsPaused(false)}
-                    className="px-5 py-2.5 bg-[#22C55E] text-[#07140C] font-bold text-sm pixel-btn whitespace-nowrap"
-                  >
-                    Tiếp tục chơi
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onExit}
-                    className="px-4 py-2.5 bg-[#253549] text-white font-bold text-sm pixel-btn whitespace-nowrap"
-                  >
-                    Về bản đồ
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Victory / Defeat End Overlay */}
-          {hud.status !== 'PLAYING' && (
-            <div className="absolute inset-0 bg-[#070B11]/82 flex items-center justify-center p-4">
-              <div className="bg-[#162231] pixel-panel p-6 sm:p-7 max-w-md w-full text-center space-y-4">
-                <p
-                  className={`text-xs font-mono font-bold tracking-wider ${
-                    hud.status === 'VICTORY' ? 'text-[#22C55E]' : 'text-red-400'
-                  }`}
-                >
-                  {hud.status === 'VICTORY' ? 'BẢO VỆ THÀNH TRÌ THÀNH CÔNG' : 'THÀNH TRÌ ĐÃ THẤT THỦ'}
-                </p>
-                <h2 className="text-3xl font-bold text-white">
-                  {hud.status === 'VICTORY' ? `Vượt Màn ${stage.id}!` : `Thất Bại Màn ${stage.id}`}
-                </h2>
-
-                {/* Stars Display */}
-                <div className="flex items-center justify-center gap-2 py-1">
-                  {[1, 2, 3].map((n) => (
-                    <Star
-                      key={n}
-                      className={`w-9 h-9 ${
-                        n <= earnedStars
-                          ? 'text-[#F5B700] fill-[#F5B700]'
-                          : 'text-slate-700'
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 bg-[#0F1722] border-2 border-[#25354A] p-3 font-mono text-xs tabular-nums">
-                  <div>
-                    <div className="text-slate-400 font-sans">Điểm số</div>
-                    <div className="text-base font-bold text-white mt-0.5">
-                      {hud.score + (hud.status === 'VICTORY' ? hud.hp * 25 : 0)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400 font-sans">Từ đúng</div>
-                    <div className="text-base font-bold text-[#22C55E] mt-0.5">
-                      {correctCount}/{correctCount + wrongCount}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400 font-sans">Chuỗi tối đa</div>
-                    <div className="text-base font-bold text-[#F5B700] mt-0.5">{maxStreak}</div>
-                  </div>
-                </div>
-
-                <p className="text-xs text-slate-400">
-                  {savingResult
-                    ? 'Đang lưu tiến độ vào file data/players.json...'
-                    : saveError
-                      ? saveError
-                      : 'Đã lưu kết quả & thống kê từ vựng vào file JSON trên máy chủ.'}
-                </p>
-
-                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                  {hud.status === 'VICTORY' && nextStageObj && (
-                    <button
-                      type="button"
-                      onClick={() => onNextStage(nextStageObj)}
-                      className="px-5 py-2.5 bg-[#22C55E] text-[#07140C] font-bold text-sm pixel-btn whitespace-nowrap"
-                    >
-                      Sang Màn {nextStageObj.id}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleRestart}
-                    className="px-4 py-2.5 bg-[#F5B700] text-[#0F1722] font-bold text-sm pixel-btn whitespace-nowrap"
-                  >
-                    Chơi lại
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onExit}
-                    className="px-4 py-2.5 bg-[#253549] text-white font-bold text-sm pixel-btn whitespace-nowrap"
-                  >
-                    Về bản đồ
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
+        {/* Mobile / Portrait-Tablet Non-Obstructive Selected Tower & Active Cores Dock */}
+        {hud.status === 'PLAYING' && !pendingCoreChoices && (selectedTower || activeCores.length > 0) && (
+          <div className="md:hidden flex flex-col gap-2">
+            {selectedTower && (
+              <div className="bg-[#15202E] pixel-panel px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    {TOWER_DEFINITIONS[selectedTower.type].name} · Lv.{selectedTower.level}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 tabular-nums">
+                    ST:{' '}
+                    {Math.round(
+                      TOWER_DEFINITIONS[selectedTower.type].damage[selectedTower.level - 1] *
+                        coreMods.damageMult
+                    )}{' '}
+                    · Tầm:{' '}
+                    {Math.round(
+                      TOWER_DEFINITIONS[selectedTower.type].range[selectedTower.level - 1] *
+                        coreMods.rangeMult
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {selectedTower.level < 3 ? (
+                    (() => {
+                      const upgradeCost = getDiscountedCost(
+                        TOWER_DEFINITIONS[selectedTower.type].upgradeCosts[selectedTower.level - 1],
+                        coreMods.costDiscount
+                      );
+                      const canUpgrade = hud.gold >= upgradeCost;
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleUpgradeTower}
+                          className={`min-h-[38px] px-3 text-xs font-bold pixel-btn flex items-center gap-1 whitespace-nowrap ${
+                            canUpgrade
+                              ? 'bg-[#22C55E] text-[#052E16] shadow-[0_0_12px_rgba(34,197,94,0.6),inset_0_3px_0_rgba(255,255,255,0.3),0_4px_0_#070B11]'
+                              : 'bg-[#334155] text-slate-300'
+                          }`}
+                        >
+                          <ArrowUpCircle className="w-3.5 h-3.5" />
+                          Lv.{selectedTower.level + 1} (-{upgradeCost}g)
+                        </button>
+                      );
+                    })()
+                  ) : (
+                    <span className="text-xs font-mono font-bold text-[#F5B700] px-2">TỐI ĐA</span>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSellTower}
+                    className="min-h-[38px] px-2.5 text-xs font-bold bg-[#7F1D1D] text-red-100 pixel-btn flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    +{Math.round(selectedTower.totalSpent * 0.65)}g
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeCores.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {activeCores.map((core, idx) => {
+                  const tierStyle =
+                    core.tier === 'prismatic'
+                      ? 'border-[#38BDF8] bg-[#0C253A] text-sky-200'
+                      : core.tier === 'gold'
+                        ? 'border-[#F5B700] bg-[#2D2006] text-amber-200'
+                        : 'border-slate-400 bg-[#15202E] text-slate-100';
+                  return (
+                    <div
+                      key={`mob_${core.id}_${idx}`}
+                      className={`px-2 py-1 border-2 text-[11px] font-bold flex items-center gap-1 shrink-0 ${tierStyle}`}
+                    >
+                      <Cpu className="w-3 h-3 shrink-0" />
+                      <span className="whitespace-nowrap">{core.name}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Bottom Interactive Turret Shop + Live English Vocabulary Quiz Dock */}
-        <section className="bg-[#F4EFE6] text-[#111827] pixel-panel-light p-4 space-y-3.5">
+        <section className="bg-[#F4EFE6] text-[#111827] pixel-panel-light p-3 sm:p-4 space-y-3">
           {/* Row 1: Player Gold Balance + 5-Tier Streak Ladder + 6 Pixel Turret Selector Buttons */}
-          <div className="space-y-2.5 pb-3 border-b-2 border-[#D6CEC2]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-2.5 pb-2.5 border-b-2 border-[#D6CEC2]">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               {/* Prominent Gold Counter + 5-Tier Streak Ladder */}
-              <div className="flex items-center gap-3.5 flex-wrap">
-                <div className="bg-[#15202E] text-white border-2 border-[#0B111A] shadow-[0_3px_0_rgba(15,23,34,0.25)] px-3.5 py-1.5 flex items-center gap-2.5 min-w-[138px]">
-                  <Coins className="w-5 h-5 text-[#F5B700] shrink-0" />
+              <div className="flex items-center gap-2.5 sm:gap-3.5 flex-wrap">
+                <div className="bg-[#15202E] text-white border-2 border-[#0B111A] shadow-[0_3px_0_rgba(15,23,34,0.25)] px-3 py-1.5 flex items-center gap-2 min-w-[120px] sm:min-w-[138px]">
+                  <Coins className="w-4 h-4 sm:w-5 sm:h-5 text-[#F5B700] shrink-0" />
                   <div>
-                    <div className="text-[10px] font-bold text-slate-400 uppercase leading-none">
+                    <div className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase leading-none">
                       Vàng hiện có
                     </div>
-                    <div className="font-mono text-lg font-bold text-[#F5B700] tabular-nums leading-tight">
+                    <div className="font-mono text-base sm:text-lg font-bold text-[#F5B700] tabular-nums leading-tight">
                       {hud.gold}g
                     </div>
                   </div>
                 </div>
 
                 <div>
-                  <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                  <div className="text-[10px] sm:text-[11px] font-bold text-slate-600 uppercase tracking-wide">
                     Chuỗi đúng 5 bậc kiếm vàng
                   </div>
                   <div className="flex items-center gap-1 mt-1">
                     {[1, 2, 3, 4, 5].map((step) => (
                       <span
                         key={step}
-                        className={`w-7 h-6 flex items-center justify-center font-mono text-xs font-bold border-2 ${
+                        className={`w-6 sm:w-7 h-6 flex items-center justify-center font-mono text-[11px] sm:text-xs font-bold border-2 ${
                           streak >= step
                             ? step === 5
                               ? 'bg-[#F5B700] border-[#451A03] text-[#451A03]'
@@ -2097,22 +1996,24 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                         {step === 5 ? '5+' : step}
                       </span>
                     ))}
-                    <span className="text-xs font-bold text-emerald-700 ml-1.5 whitespace-nowrap tabular-nums">
-                      +{nextGoldReward}g / câu
+                    <span className="text-xs font-bold text-emerald-700 ml-1 whitespace-nowrap tabular-nums">
+                      +{nextGoldReward}g
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="text-xs font-mono text-slate-600 whitespace-nowrap">
-                Lõi đã chọn: <strong className="text-slate-900">{activeCores.length}/3</strong>
-                <span className="mx-1.5 text-slate-400">·</span>
-                <span>Phím 1–6 chọn tháp</span>
+              <div className="text-[11px] sm:text-xs font-mono text-slate-600 whitespace-nowrap">
+                Lõi: <strong className="text-slate-900">{activeCores.length}/3</strong>
+                <span className="hidden lg:inline">
+                  <span className="mx-1.5 text-slate-400">·</span>
+                  Phím 1–6 chọn tháp
+                </span>
               </div>
             </div>
 
-            {/* 6 Turret Selector Buttons — fixed-height compact grid, lights up bright green when affordable */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {/* 6 Turret Selector Buttons — 2 cols on phones, 3 on iPad, 6 on desktop */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2">
               {TOWER_ORDER.map((tType) => {
                 const def = TOWER_DEFINITIONS[tType];
                 const effectiveCost = getDiscountedCost(def.cost, coreMods.costDiscount);
@@ -2139,11 +2040,12 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                     key={tType}
                     type="button"
                     onClick={() => setSelectedTowerType(tType)}
-                    className={`h-[52px] px-2.5 py-1.5 text-left border-2 transition-colors flex flex-col justify-center ${btnClass}`}
+                    className={`min-h-[52px] px-2 sm:px-2.5 py-1.5 text-left border-2 transition-colors flex flex-col justify-center ${btnClass}`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-[11px] font-bold truncate">
-                        [{def.hotkey}] {def.name}
+                        <span className="hidden lg:inline">[{def.hotkey}] </span>
+                        {def.name}
                       </span>
                       <span
                         className={`font-mono text-[11px] font-bold tabular-nums shrink-0 ${
@@ -2179,18 +2081,18 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           </div>
 
           {/* Row 2: Live English Vocabulary Question */}
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-blue-700">
+              <div className="text-[11px] sm:text-xs font-semibold text-blue-700">
                 <span>{question.topicName}</span>
-                <span className="mx-1.5 text-slate-400">·</span>
+                <span className="mx-1 text-slate-400">·</span>
                 <span className="font-mono text-slate-600">({question.partOfSpeech})</span>
-                <span className="mx-1.5 text-slate-400">·</span>
-                <span className="text-slate-600">Bấm ô trống trên bản đồ để đặt trụ</span>
+                <span className="hidden sm:inline mx-1.5 text-slate-400">·</span>
+                <span className="hidden sm:inline text-slate-600">Chạm ô trống trên bản đồ để đặt trụ</span>
               </div>
 
               {/* Quiz Direction Segmented Toggle */}
-              <div className="flex items-center gap-1 bg-[#E5DDD0] p-0.5 border border-slate-300 text-xs">
+              <div className="flex items-center gap-1 bg-[#E5DDD0] p-0.5 border border-slate-300 text-[11px] sm:text-xs">
                 {[
                   { id: 'vi_to_en', label: 'Việt → Anh' },
                   { id: 'en_to_vi', label: 'Anh → Việt' },
@@ -2214,7 +2116,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                         )
                       );
                     }}
-                    className={`px-2.5 py-1 font-bold whitespace-nowrap transition-colors ${
+                    className={`px-2 sm:px-2.5 py-1 font-bold whitespace-nowrap transition-colors ${
                       quizDirection === opt.id
                         ? 'bg-[#15202E] text-white'
                         : 'text-slate-700 hover:text-slate-950'
@@ -2226,12 +2128,14 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
               </div>
             </div>
 
-            {/* Fixed-height Question & Feedback block so A/B/C/D buttons NEVER jump vertically */}
+            {/* Fixed-height Question & Feedback block (2 lines on mobile, 1 line on sm+) so buttons NEVER jump */}
             <div className="space-y-1">
-              <h3 className="text-base sm:text-lg font-bold text-[#0F1722] h-7 leading-7 truncate">
-                {question.promptPrefix}{' '}
-                <span className="text-blue-700">{question.promptHighlight}</span>
-              </h3>
+              <div className="h-[46px] sm:h-7 flex items-center">
+                <h3 className="text-[15px] sm:text-lg font-bold text-[#0F1722] leading-snug line-clamp-2 sm:truncate">
+                  {question.promptPrefix}{' '}
+                  <span className="text-blue-700">{question.promptHighlight}</span>
+                </h3>
+              </div>
 
               <div
                 aria-live="polite"
@@ -2247,15 +2151,15 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                 <span className="truncate">
                   {answerFeedback
                     ? answerFeedback.isCorrect
-                      ? `Chính xác! +${answerFeedback.goldAwarded} Vàng · ${answerFeedback.meaningReveal}`
+                      ? `Chính xác! +${answerFeedback.goldAwarded}g · ${answerFeedback.meaningReveal}`
                       : answerFeedback.meaningReveal
                     : 'Giữ chỗ cố định'}
                 </span>
               </div>
             </div>
 
-            {/* 2x2 Multiple Choice Pixel Buttons — fixed h-14 prevents vertical shift */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {/* 2x2 Multiple Choice Pixel Buttons — fixed h-14 (56px touch target) prevents vertical shift */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
               {question.choices.map((choice) => {
                 let stateClass =
                   'bg-white hover:bg-[#FFFBEB] text-[#0F1722] border-[#2B3A4F]';
@@ -2276,7 +2180,7 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
                     type="button"
                     disabled={Boolean(answeredChoice) || hud.status !== 'PLAYING'}
                     onClick={() => handleSelectChoice(choice.label)}
-                    className={`w-full h-14 px-3.5 text-left border-2 shadow-[0_3px_0_rgba(15,23,34,0.18)] active:translate-y-[2px] transition-colors flex items-center gap-3 overflow-hidden ${stateClass}`}
+                    className={`w-full h-14 px-3 sm:px-3.5 text-left border-2 shadow-[0_3px_0_rgba(15,23,34,0.18)] active:translate-y-[2px] transition-colors flex items-center gap-3 overflow-hidden ${stateClass}`}
                   >
                     <span className="w-7 h-7 bg-[#15202E] text-[#F5B700] font-mono text-xs font-bold flex items-center justify-center shrink-0">
                       {choice.label}
@@ -2291,6 +2195,217 @@ export const TowerDefenseGame: React.FC<TowerDefenseGameProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Full-Viewport Scrollable Modals — perfect on phones, iPads & desktops */}
+
+      {/* Core / Augment Selection Modal (3 Drafts per Stage + Individual Per-Slot Reroll) */}
+      {pendingCoreChoices && hud.status === 'PLAYING' && (
+        <div className="fixed inset-0 z-50 bg-[#070B11]/88 overflow-y-auto">
+          <div className="min-h-full flex items-center justify-center p-3 sm:p-5">
+            <div className="bg-[#15202E] pixel-panel p-4 sm:p-6 max-w-3xl w-full space-y-4 my-auto">
+              <div>
+                <p className="text-xs font-mono font-bold text-[#38BDF8] tracking-wider">
+                  CHỌN LÕI CÔNG NGHỆ ({currentDraftNumber}/3) · HOÀN THÀNH ĐỢT{' '}
+                  {engineRef.current.waveIndex + 1}
+                </p>
+                <h2 className="text-base sm:text-xl font-bold text-white mt-0.5">
+                  Chọn 1 trong 3 Lõi hiệu ứng đặc biệt · Mỗi ô có 1 lượt đổi riêng
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {pendingCoreChoices.map((core, idx) => {
+                  const canRerollThisSlot = slotRerolls[idx];
+                  const cardStyle =
+                    core.tier === 'prismatic'
+                      ? 'border-[#38BDF8] bg-[#0E2438] shadow-[0_0_14px_rgba(56,189,248,0.28)]'
+                      : core.tier === 'gold'
+                        ? 'border-[#F5B700] bg-[#261D0A] shadow-[0_0_12px_rgba(245,183,0,0.22)]'
+                        : 'border-slate-400 bg-[#1B2838]';
+                  const tierTextColor =
+                    core.tier === 'prismatic'
+                      ? 'text-[#38BDF8]'
+                      : core.tier === 'gold'
+                        ? 'text-[#F5B700]'
+                        : 'text-slate-300';
+                  const btnColor =
+                    core.tier === 'prismatic'
+                      ? 'bg-[#38BDF8] text-[#082032]'
+                      : core.tier === 'gold'
+                        ? 'bg-[#F5B700] text-[#0F1722]'
+                        : 'bg-[#22C55E] text-[#052E16]';
+
+                  return (
+                    <div
+                      key={`${idx}_${core.id}`}
+                      className={`border-[3px] p-3.5 sm:p-4 flex flex-col justify-between gap-3 transition-colors ${cardStyle}`}
+                    >
+                      <div className="space-y-1.5 sm:space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs font-mono font-bold ${tierTextColor}`}>
+                            {core.tierLabel}
+                          </span>
+                          <Cpu className={`w-4 h-4 ${tierTextColor}`} />
+                        </div>
+                        <h3 className="text-base font-bold text-white leading-snug">
+                          {core.name}
+                        </h3>
+                        <p className="text-xs font-mono font-bold text-emerald-300">
+                          {core.shortTag}
+                        </p>
+                        <p className="text-xs text-slate-200 leading-relaxed">
+                          {core.description}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 md:grid-cols-1 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handlePickCore(core)}
+                          className={`w-full min-h-[40px] py-2 px-3 text-xs font-bold pixel-btn whitespace-nowrap ${btnColor}`}
+                        >
+                          Chọn Lõi Này
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!canRerollThisSlot}
+                          onClick={() => handleRerollSlot(idx)}
+                          className={`w-full min-h-[38px] py-1.5 px-2.5 text-[11px] font-bold border-2 flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                            canRerollThisSlot
+                              ? 'bg-[#253549] hover:bg-[#314660] text-slate-100 border-[#090F17] cursor-pointer'
+                              : 'bg-[#121A26] text-slate-500 border-[#1E293B] cursor-not-allowed'
+                          }`}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          {canRerollThisSlot ? 'Đổi lõi này (1)' : 'Đã dùng đổi'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pause Modal */}
+      {isPaused && hud.status === 'PLAYING' && !pendingCoreChoices && (
+        <div className="fixed inset-0 z-50 bg-[#070B11]/80 overflow-y-auto">
+          <div className="min-h-full flex items-center justify-center p-4">
+            <div className="bg-[#162231] pixel-panel p-6 text-center max-w-sm w-full space-y-4">
+              <h2 className="text-2xl font-bold text-white">Đang Tạm Dừng</h2>
+              <p className="text-sm text-slate-300">
+                Màn {stage.id}: {stage.name} · Đợt {hud.waveNumber}/{hud.totalWaves}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsPaused(false)}
+                  className="min-h-[42px] px-5 py-2.5 bg-[#22C55E] text-[#07140C] font-bold text-sm pixel-btn whitespace-nowrap"
+                >
+                  Tiếp tục chơi
+                </button>
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="min-h-[42px] px-4 py-2.5 bg-[#253549] text-white font-bold text-sm pixel-btn whitespace-nowrap"
+                >
+                  Về bản đồ
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Victory / Defeat End Modal */}
+      {hud.status !== 'PLAYING' && (
+        <div className="fixed inset-0 z-50 bg-[#070B11]/85 overflow-y-auto">
+          <div className="min-h-full flex items-center justify-center p-4">
+            <div className="bg-[#162231] pixel-panel p-5 sm:p-7 max-w-md w-full text-center space-y-4">
+              <p
+                className={`text-xs font-mono font-bold tracking-wider ${
+                  hud.status === 'VICTORY' ? 'text-[#22C55E]' : 'text-red-400'
+                }`}
+              >
+                {hud.status === 'VICTORY' ? 'BẢO VỆ THÀNH TRÌ THÀNH CÔNG' : 'THÀNH TRÌ ĐÃ THẤT THỦ'}
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-white">
+                {hud.status === 'VICTORY' ? `Vượt Màn ${stage.id}!` : `Thất Bại Màn ${stage.id}`}
+              </h2>
+
+              {/* Stars Display */}
+              <div className="flex items-center justify-center gap-2 py-1">
+                {[1, 2, 3].map((n) => (
+                  <Star
+                    key={n}
+                    className={`w-9 h-9 ${
+                      n <= earnedStars
+                        ? 'text-[#F5B700] fill-[#F5B700]'
+                        : 'text-slate-700'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 bg-[#0F1722] border-2 border-[#25354A] p-3 font-mono text-xs tabular-nums">
+                <div>
+                  <div className="text-slate-400 font-sans">Điểm số</div>
+                  <div className="text-base font-bold text-white mt-0.5">
+                    {hud.score + (hud.status === 'VICTORY' ? hud.hp * 25 : 0)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400 font-sans">Từ đúng</div>
+                  <div className="text-base font-bold text-[#22C55E] mt-0.5">
+                    {correctCount}/{correctCount + wrongCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400 font-sans">Chuỗi tối đa</div>
+                  <div className="text-base font-bold text-[#F5B700] mt-0.5">{maxStreak}</div>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                {savingResult
+                  ? 'Đang lưu tiến độ vào file data/players.json...'
+                  : saveError
+                    ? saveError
+                    : 'Đã lưu kết quả & thống kê từ vựng vào file JSON trên máy chủ.'}
+              </p>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                {hud.status === 'VICTORY' && nextStageObj && (
+                  <button
+                    type="button"
+                    onClick={() => onNextStage(nextStageObj)}
+                    className="min-h-[42px] px-5 py-2.5 bg-[#22C55E] text-[#07140C] font-bold text-sm pixel-btn whitespace-nowrap"
+                  >
+                    Sang Màn {nextStageObj.id}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className="min-h-[42px] px-4 py-2.5 bg-[#F5B700] text-[#0F1722] font-bold text-sm pixel-btn whitespace-nowrap"
+                >
+                  Chơi lại
+                </button>
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="min-h-[42px] px-4 py-2.5 bg-[#253549] text-white font-bold text-sm pixel-btn whitespace-nowrap"
+                >
+                  Về bản đồ
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

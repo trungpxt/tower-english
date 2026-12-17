@@ -12,12 +12,25 @@
     font-family: var(--font-sans);
     background-color: #0f1722;
     color: #f1f5f9;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  button,
+  a,
+  canvas {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   canvas {
     image-rendering: pixelated;
     image-rendering: crisp-edges;
   }
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 /* Authentic retro pixel-art panel & button frames */
